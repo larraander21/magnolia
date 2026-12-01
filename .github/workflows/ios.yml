@@ -24,7 +24,17 @@ jobs:
       - name: Inicializar Tauri iOS
         run: npx tauri ios init
 
-      # Compila sin firma; Sideloadly firmara con tu Apple ID
+      # Desactiva la firma: Sideloadly firmara con tu Apple ID
+      - name: Desactivar firma de codigo
+        run: |
+          cat > "$RUNNER_TEMP/nosign.xcconfig" <<'EOF'
+          CODE_SIGNING_ALLOWED = NO
+          CODE_SIGNING_REQUIRED = NO
+          CODE_SIGN_IDENTITY =
+          DEVELOPMENT_TEAM =
+          EOF
+          echo "XCODE_XCCONFIG_FILE=$RUNNER_TEMP/nosign.xcconfig" >> "$GITHUB_ENV"
+
       - name: Compilar
         run: npx tauri ios build --ci
         continue-on-error: true
@@ -37,7 +47,7 @@ jobs:
           if [ -n "$IPA" ]; then
             cp "$IPA" out/magnolia.ipa
           else
-            APP=$(find src-tauri/gen/apple -name "*.app" -path "*iphoneos*" | head -n 1)
+            APP=$(find src-tauri/gen/apple "$HOME/Library/Developer/Xcode/DerivedData" -name "*.app" -path "*Release-iphoneos*" 2>/dev/null | head -n 1)
             if [ -n "$APP" ]; then
               mkdir -p Payload
               cp -R "$APP" Payload/
