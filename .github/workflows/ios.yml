@@ -1,0 +1,53 @@
+name: Build iOS
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Instalar dependencias
+        run: npm install
+
+      # Genera el proyecto de Xcode (solo funciona en macOS)
+      - name: Inicializar Tauri iOS
+        run: npx tauri ios init
+
+      # Compila sin firma; Sideloadly firmara con tu Apple ID
+      - name: Compilar
+        run: npx tauri ios build --ci
+        continue-on-error: true
+
+      # Si solo se genero un .app, lo empaquetamos como .ipa
+      - name: Empaquetar .ipa
+        run: |
+          mkdir -p out
+          IPA=$(find src-tauri/gen/apple -name "*.ipa" | head -n 1)
+          if [ -n "$IPA" ]; then
+            cp "$IPA" out/magnolia.ipa
+          else
+            APP=$(find src-tauri/gen/apple -name "*.app" -path "*iphoneos*" | head -n 1)
+            if [ -n "$APP" ]; then
+              mkdir -p Payload
+              cp -R "$APP" Payload/
+              zip -r out/magnolia.ipa Payload
+            fi
+          fi
+          ls -la out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: magnolia-ipa
+          path: out/*.ipa
+          if-no-files-found: warn
