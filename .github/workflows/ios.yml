@@ -20,6 +20,115 @@ jobs:
       - name: Instalar dependencias
         run: npm install
 
+      # Convierte main.rs en lib.rs y desactiva mpv en iOS (etapa 1)
+      - name: Parchear Magnolia para iOS
+        run: |
+          python3 - <<'PYEOF'
+          import re, pathlib
+
+          root = pathlib.Path("src-tauri")
+
+          def edit(rel, pairs):
+              p = root / rel
+              s = p.read_text()
+              for old, new in pairs:
+                  assert old in s, f"no encontrado en {rel}: {old[:60]!r}"
+                  s = s.replace(old, new, 1)
+              p.write_text(s)
+
+          # 1) main.rs -> lib.rs con punto de entrada movil
+          main_src = (root / "src/main.rs").read_text()
+          main_src = main_src.replace(
+              '// Prevents additional console window on Windows in release, DO NOT REMOVE!!\n'
+              '#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]\n', '', 1)
+          assert "\nfn main() {" in main_src
+          main_src = main_src.replace(
+              "\nfn main() {",
+              "\n#[cfg_attr(mobile, tauri::mobile_entry_point)]\npub fn run() {", 1)
+          marker = "            // ── initialise libmpv and embed it under the WebView ──────────\n"
+          assert marker in main_src
+          main_src = main_src.replace(marker, '            #[cfg(not(target_os = "ios"))]\n' + marker, 1)
+          (root / "src/lib.rs").write_text(main_src)
+          (root / "src/main.rs").write_text(
+              '// Prevents additional console window on Windows in release, DO NOT REMOVE!!\n'
+              '#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]\n\n'
+              'fn main() {\n    magnolia_tauri_app_lib::run()\n}\n')
+
+          # 2) Cargo.toml: [lib] y dependencias solo de escritorio
+          edit("Cargo.toml", [
+              ("[workspace]\n",
+               '[lib]\nname = "magnolia_tauri_app_lib"\ncrate-type = ["staticlib", "cdylib", "rlib"]\n\n[workspace]\n'),
+              ('fix-path-env = { git = "https://github.com/tauri-apps/fix-path-env-rs" }\n', ''),
+              ('keepawake = "0.6.0"\n', ''),
+              ("[target.'cfg(target_os = \"linux\")'.dependencies]",
+               "[target.'cfg(not(target_os = \"ios\"))'.dependencies]\n"
+               'fix-path-env = { git = "https://github.com/tauri-apps/fix-path-env-rs" }\n'
+               'keepawake = "0.6.0"\n\n'
+               "[target.'cfg(target_os = \"linux\")'.dependencies]"),
+          ])
+
+          # 3) build.rs: en iOS no se enlaza mpv/soia
+          edit("build.rs", [
+              ('    let target_triple = env::var("TARGET").unwrap_or_default();\n',
+               '    let target_triple = env::var("TARGET").unwrap_or_default();\n\n'
+               '    if target_os == "ios" {\n'
+               '        println!("cargo:rerun-if-changed=build.rs");\n'
+               '        tauri_build::build();\n'
+               '        return;\n'
+               '    }\n'),
+          ])
+
+          # 4) ffi.rs: stubs de mpv y soia para iOS (sin reproductor por ahora)
+          edit("src/mpv/ffi.rs", [
+              ('unsafe extern "C" {\n    pub(super) fn mpv_create() -> *mut c_void;',
+               '#[cfg(not(target_os = "ios"))]\nunsafe extern "C" {\n    pub(super) fn mpv_create() -> *mut c_void;'),
+              ('#[cfg(not(target_os = "macos"))]\n#[link(name = "soia_utils")]',
+               '#[cfg(not(any(target_os = "macos", target_os = "ios")))]\n#[link(name = "soia_utils")]'),
+          ])
+          with open(root / "src/mpv/ffi.rs", "a") as f:
+              f.write('''
+          // ── iOS: sin libmpv por ahora, stubs que fallan limpiamente ──────────────
+          #[cfg(target_os = "ios")]
+          mod ios_stubs {
+              use super::*;
+              pub(in crate::mpv) unsafe fn mpv_create() -> *mut c_void { std::ptr::null_mut() }
+              pub(in crate::mpv) unsafe fn mpv_request_log_messages(_c: *mut c_void, _l: *const c_char) -> c_int { -1 }
+              pub(in crate::mpv) unsafe fn mpv_initialize(_c: *mut c_void) -> c_int { -1 }
+              pub(in crate::mpv) unsafe fn mpv_command(_c: *mut c_void, _a: *const *const c_char) -> c_int { -1 }
+              pub(in crate::mpv) unsafe fn mpv_set_option(_c: *mut c_void, _n: *const c_char, _f: mpv_format, _d: *mut c_void) -> c_int { -1 }
+              pub(in crate::mpv) unsafe fn mpv_set_option_string(_c: *mut c_void, _n: *const c_char, _d: *const c_char) -> c_int { -1 }
+              pub(in crate::mpv) unsafe fn mpv_destroy(_c: *mut c_void) {}
+              pub(in crate::mpv) unsafe fn mpv_terminate_destroy(_c: *mut c_void) {}
+              pub(in crate::mpv) unsafe fn mpv_create_client(_c: *mut c_void, _n: *const c_char) -> *mut c_void { std::ptr::null_mut() }
+              pub(in crate::mpv) unsafe fn mpv_observe_property(_c: *mut c_void, _u: u64, _n: *const c_char, _f: mpv_format) -> c_int { -1 }
+              pub(in crate::mpv) unsafe fn mpv_wait_event(_c: *mut c_void, _t: f64) -> *mut MpvEvent { std::ptr::null_mut() }
+              pub(in crate::mpv) unsafe fn mpv_get_property_string(_c: *mut c_void, _n: *const c_char) -> *mut c_char { std::ptr::null_mut() }
+              pub(in crate::mpv) unsafe fn mpv_free(_d: *mut c_void) {}
+
+              pub(crate) unsafe fn soia_utils_create(_m: *mut c_void, _w: *const c_void, _d: *const c_void, _mode: i32, _p: *const c_char, _s: *const c_char) -> *mut SoiaUtils { std::ptr::null_mut() }
+              pub(crate) unsafe fn soia_utils_render_target_resize(_u: *mut SoiaUtils, _w: u32, _h: u32) {}
+              pub(crate) unsafe fn soia_utils_render_context_update(_u: *mut SoiaUtils) {}
+              pub(crate) unsafe fn soia_utils_uses_render_context(_u: *mut SoiaUtils) -> i32 { 0 }
+              pub(crate) unsafe fn soia_utils_destroy(_u: *mut SoiaUtils) {}
+          }
+          #[cfg(target_os = "ios")]
+          pub(crate) use ios_stubs::*;
+          ''')
+
+          # 5) event_loop.rs: keepawake no existe en iOS
+          edit("src/mpv/event_loop.rs", [
+              ("use keepawake::{Builder, KeepAwake};\n",
+               '#[cfg(not(target_os = "ios"))]\nuse keepawake::{Builder, KeepAwake};\n'
+               '#[cfg(target_os = "ios")]\nstruct KeepAwake;\n'
+               '#[cfg(target_os = "ios")]\n#[derive(Default)]\nstruct Builder;\n'
+               '#[cfg(target_os = "ios")]\nimpl Builder {\n'
+               '    fn display(self, _: bool) -> Self { self }\n'
+               '    fn idle(self, _: bool) -> Self { self }\n'
+               '    fn create(self) -> Result<KeepAwake, String> { Ok(KeepAwake) }\n}\n'),
+          ])
+          print("parche aplicado")
+          PYEOF
+
       # Genera el proyecto de Xcode (solo funciona en macOS)
       - name: Inicializar Tauri iOS
         run: npx tauri ios init
