@@ -27,13 +27,13 @@ jobs:
       # Desactiva la firma: Sideloadly firmara con tu Apple ID
       - name: Desactivar firma de codigo
         run: |
-          cat > "$RUNNER_TEMP/nosign.xcconfig" <<'EOF'
-          CODE_SIGNING_ALLOWED = NO
-          CODE_SIGNING_REQUIRED = NO
-          CODE_SIGN_IDENTITY =
-          DEVELOPMENT_TEAM =
+          mkdir -p "$RUNNER_TEMP/bin"
+          cat > "$RUNNER_TEMP/bin/xcodebuild" <<'EOF'
+          #!/bin/bash
+          exec /usr/bin/xcodebuild "$@" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM=""
           EOF
-          echo "XCODE_XCCONFIG_FILE=$RUNNER_TEMP/nosign.xcconfig" >> "$GITHUB_ENV"
+          chmod +x "$RUNNER_TEMP/bin/xcodebuild"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       - name: Compilar
         run: npx tauri ios build --ci
@@ -60,4 +60,4 @@ jobs:
         with:
           name: magnolia-ipa
           path: out/*.ipa
-          if-no-files-found: warn
+          if-no-files-found: error
