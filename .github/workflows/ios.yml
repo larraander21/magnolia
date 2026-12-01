@@ -126,6 +126,24 @@ jobs:
                '    fn idle(self, _: bool) -> Self { self }\n'
                '    fn create(self) -> Result<KeepAwake, String> { Ok(KeepAwake) }\n}\n'),
           ])
+
+          # 6) librqbit-dualstack-sockets: en iOS usar bind_device_by_index como en macOS
+          import urllib.request, tarfile, io
+          CRATE = "librqbit-dualstack-sockets-0.7.0"
+          data = urllib.request.urlopen(f"https://static.crates.io/crates/librqbit-dualstack-sockets/{CRATE}.crate").read()
+          tarfile.open(fileobj=io.BytesIO(data), mode="r:gz").extractall(root / "vendor")
+          edit(f"vendor/{CRATE}/src/bind_device.rs", [
+              ('    #[cfg(target_os = "macos")]\n    pub fn bind_sref',
+               '    #[cfg(any(target_os = "macos", target_os = "ios"))]\n    pub fn bind_sref'),
+              ('    #[cfg(not(any(target_os = "macos", windows)))]',
+               '    #[cfg(not(any(target_os = "macos", target_os = "ios", windows)))]'),
+          ])
+          edit("Cargo.toml", [
+              ('librqbit = { path = "vendor/librqbit" }\n',
+               'librqbit = { path = "vendor/librqbit" }\n'
+               f'librqbit-dualstack-sockets = {{ path = "vendor/{CRATE}" }}\n'),
+          ])
+
           print("parche aplicado")
           PYEOF
 
