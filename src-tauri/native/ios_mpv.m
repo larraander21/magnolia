@@ -12,6 +12,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 // libmpv C API symbols resolved from MPVKit (Libmpv.xcframework) at app link time.
 extern int mpv_set_option_string(void *ctx, const char *name, const char *data);
@@ -263,6 +264,8 @@ const struct ra_ctx_fns ra_ctx_vulkan_moltenvk = {
 
 @end
 
+static void syncSafeAreaInsetsToWebViews(BOOL force);
+
 @interface MagnoliaMpvView : UIView
 - (void)syncMetalLayer;
 @end
@@ -335,6 +338,7 @@ const struct ra_ctx_fns ra_ctx_vulkan_moltenvk = {
             pthread_mutex_unlock(&g_vo_lock);
         }
     }
+    syncSafeAreaInsetsToWebViews(NO);
 }
 
 - (void)setFrame:(CGRect)frame {
@@ -357,6 +361,11 @@ const struct ra_ctx_fns ra_ctx_vulkan_moltenvk = {
     [self syncMetalLayer];
 }
 
+- (void)safeAreaInsetsDidChange {
+    [super safeAreaInsetsDidChange];
+    syncSafeAreaInsetsToWebViews(YES);
+}
+
 @end
 
 // ── Global host state & Status Bar / Home Indicator control ────────────────
@@ -367,28 +376,90 @@ static bool g_vid_disabled_for_bg = false;
 static MagnoliaMpvView *g_mpv_view = nil;
 static __weak UIView *g_host_view = nil;
 static BOOL g_status_bar_hidden = NO;
+static BOOL g_keep_alive_enabled = NO;
+static AVAudioPlayer *g_keep_alive_player = nil;
+static UIEdgeInsets g_last_safe_insets = { -1.0, -1.0, -1.0, -1.0 };
 
-static UIViewController *findRootViewController(void) {
-    if (g_host_view && g_host_view.window && g_host_view.window.rootViewController) {
-        return g_host_view.window.rootViewController;
+static UIWindow *findActiveWindow(void) {
+    if (g_host_view && g_host_view.window) {
+        return g_host_view.window;
     }
     NSSet<UIScene *> *scenes = [UIApplication sharedApplication].connectedScenes;
     for (UIScene *scene in scenes) {
         if ([scene isKindOfClass:[UIWindowScene class]]) {
             UIWindowScene *windowScene = (UIWindowScene *)scene;
             for (UIWindow *win in windowScene.windows) {
-                if (win.isKeyWindow && win.rootViewController) {
-                    return win.rootViewController;
+                if (win.isKeyWindow) {
+                    return win;
                 }
             }
-            for (UIWindow *win in windowScene.windows) {
-                if (win.rootViewController) {
-                    return win.rootViewController;
-                }
+            if (windowScene.windows.firstObject) {
+                return windowScene.windows.firstObject;
             }
         }
     }
     return nil;
+}
+
+static UIViewController *findRootViewController(void) {
+    UIWindow *win = findActiveWindow();
+    if (win && win.rootViewController) {
+        return win.rootViewController;
+    }
+    return nil;
+}
+
+static UIEdgeInsets currentHardwareSafeAreaInsets(void) {
+    UIWindow *win = findActiveWindow();
+    if (win) {
+        return win.safeAreaInsets;
+    }
+    if (g_host_view) {
+        return g_host_view.safeAreaInsets;
+    }
+    return UIEdgeInsetsZero;
+}
+
+static void applySafeAreaToWebView(WKWebView *webView, UIEdgeInsets insets) {
+    NSString *js = [NSString stringWithFormat:
+        @"(function(){var r=document.documentElement;if(!r)return;"
+        "r.style.setProperty('--ios-safe-top','%.1fpx');"
+        "r.style.setProperty('--ios-safe-bottom','%.1fpx');"
+        "r.style.setProperty('--ios-safe-left','%.1fpx');"
+        "r.style.setProperty('--ios-safe-right','%.1fpx');})();",
+        insets.top, insets.bottom, insets.left, insets.right];
+    [webView evaluateJavaScript:js completionHandler:nil];
+}
+
+static void applySafeAreaInHierarchy(UIView *view, UIEdgeInsets insets) {
+    if (!view) {
+        return;
+    }
+    if ([view isKindOfClass:[WKWebView class]]) {
+        applySafeAreaToWebView((WKWebView *)view, insets);
+    }
+    for (UIView *subview in view.subviews) {
+        applySafeAreaInHierarchy(subview, insets);
+    }
+}
+
+static void syncSafeAreaInsetsToWebViews(BOOL force) {
+    UIEdgeInsets insets = currentHardwareSafeAreaInsets();
+    if (!force &&
+        fabs(insets.top - g_last_safe_insets.top) < 0.5 &&
+        fabs(insets.bottom - g_last_safe_insets.bottom) < 0.5 &&
+        fabs(insets.left - g_last_safe_insets.left) < 0.5 &&
+        fabs(insets.right - g_last_safe_insets.right) < 0.5) {
+        return;
+    }
+    g_last_safe_insets = insets;
+
+    UIWindow *win = findActiveWindow();
+    if (win) {
+        applySafeAreaInHierarchy(win, insets);
+    } else if (g_host_view) {
+        applySafeAreaInHierarchy(g_host_view, insets);
+    }
 }
 
 static UIStatusBarStyle magnoliaPreferredStatusBarStyle(id self, SEL _cmd) {
@@ -454,10 +525,19 @@ static void pinViewToSuperview(UIView *view, UIView *superview) {
 static void configureAudioSession(void) {
     AVAudioSession *session = [AVAudioSession sharedInstance];
     NSError *error = nil;
-    [session setCategory:AVAudioSessionCategoryPlayback
-                    mode:AVAudioSessionModeMoviePlayback
-                 options:0
-                   error:&error];
+    if (g_keep_alive_enabled) {
+        // MixWithOthers keeps the local torrent HTTP server alive in background
+        // without pausing, muting, or ducking external players like VLC or Outplayer.
+        [session setCategory:AVAudioSessionCategoryPlayback
+                        mode:AVAudioSessionModeDefault
+                     options:AVAudioSessionCategoryOptionMixWithOthers
+                       error:&error];
+    } else {
+        [session setCategory:AVAudioSessionCategoryPlayback
+                        mode:AVAudioSessionModeMoviePlayback
+                     options:0
+                       error:&error];
+    }
     if (error) {
         NSLog(@"[magnolia-ios-mpv] AVAudioSession setCategory error: %@", error);
         error = nil;
@@ -465,6 +545,62 @@ static void configureAudioSession(void) {
     [session setActive:YES error:&error];
     if (error) {
         NSLog(@"[magnolia-ios-mpv] AVAudioSession setActive error: %@", error);
+    }
+}
+
+// Build a 1-second 8 kHz 16-bit mono PCM WAV buffer filled with silence.
+static NSData *createSilentWavData(void) {
+    const uint32_t sampleRate = 8000;
+    const uint16_t numChannels = 1;
+    const uint16_t bitsPerSample = 16;
+    const uint32_t byteRate = sampleRate * numChannels * (bitsPerSample / 8);
+    const uint16_t blockAlign = numChannels * (bitsPerSample / 8);
+    const uint32_t dataSize = byteRate; // 1 second
+    const uint32_t chunkSize = 36 + dataSize;
+    const uint32_t subchunk1Size = 16;
+    const uint16_t audioFormat = 1;
+
+    NSMutableData *wav = [NSMutableData dataWithLength:44 + dataSize];
+    uint8_t *b = (uint8_t *)wav.mutableBytes;
+    memcpy(b + 0, "RIFF", 4);
+    memcpy(b + 4, &chunkSize, 4);
+    memcpy(b + 8, "WAVE", 4);
+    memcpy(b + 12, "fmt ", 4);
+    memcpy(b + 16, &subchunk1Size, 4);
+    memcpy(b + 20, &audioFormat, 2);
+    memcpy(b + 22, &numChannels, 2);
+    memcpy(b + 24, &sampleRate, 4);
+    memcpy(b + 28, &byteRate, 4);
+    memcpy(b + 32, &blockAlign, 2);
+    memcpy(b + 34, &bitsPerSample, 2);
+    memcpy(b + 36, "data", 4);
+    memcpy(b + 40, &dataSize, 4);
+    return wav;
+}
+
+static void startKeepAlivePlayer(void) {
+    if (!g_keep_alive_player) {
+        NSError *error = nil;
+        NSData *wav = createSilentWavData();
+        AVAudioPlayer *player = [[AVAudioPlayer alloc] initWithData:wav error:&error];
+        if (!player || error) {
+            NSLog(@"[magnolia-ios-mpv] Failed to init keep-alive player: %@", error);
+            return;
+        }
+        player.numberOfLoops = -1;
+        player.volume = 0.01f;
+        [player prepareToPlay];
+        g_keep_alive_player = player;
+    }
+    if (!g_keep_alive_player.isPlaying) {
+        [g_keep_alive_player play];
+    }
+}
+
+static void stopKeepAlivePlayer(void) {
+    if (g_keep_alive_player) {
+        [g_keep_alive_player stop];
+        g_keep_alive_player = nil;
     }
 }
 
@@ -508,6 +644,10 @@ static void configureWebViewsInHierarchy(UIView *view) {
 
     dispatch_async(dispatch_get_main_queue(), ^{
         [UIApplication sharedApplication].idleTimerDisabled = NO;
+        if (g_keep_alive_enabled) {
+            configureAudioSession();
+            startKeepAlivePlayer();
+        }
     });
 }
 
@@ -532,6 +672,7 @@ static void configureWebViewsInHierarchy(UIView *view) {
         if (g_host_view) {
             configureWebViewsInHierarchy(g_host_view);
         }
+        syncSafeAreaInsetsToWebViews(YES);
     });
 }
 
@@ -551,6 +692,7 @@ static void configureWebViewsInHierarchy(UIView *view) {
             [g_mpv_view layoutIfNeeded];
             [g_mpv_view syncMetalLayer];
         }
+        syncSafeAreaInsetsToWebViews(YES);
     });
 }
 
@@ -564,7 +706,12 @@ static void configureWebViewsInHierarchy(UIView *view) {
         }
         pthread_mutex_unlock(&g_mpv_lock);
     } else if (type == AVAudioSessionInterruptionTypeEnded) {
-        configureAudioSession();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            configureAudioSession();
+            if (g_keep_alive_enabled) {
+                startKeepAlivePlayer();
+            }
+        });
     }
 }
 
@@ -576,8 +723,9 @@ static void configureWebViewsInHierarchy(UIView *view) {
             [g_mpv_view layoutIfNeeded];
             [g_mpv_view syncMetalLayer];
         }
+        syncSafeAreaInsetsToWebViews(YES);
     });
-    // Also re-sync once the UIKit rotation transition finishes updating bounds.
+    // Also re-sync once the UIKit rotation transition finishes updating bounds and safeAreaInsets.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(180 * NSEC_PER_MSEC)),
                    dispatch_get_main_queue(), ^{
         if (g_mpv_view) {
@@ -585,6 +733,11 @@ static void configureWebViewsInHierarchy(UIView *view) {
             [g_mpv_view layoutIfNeeded];
             [g_mpv_view syncMetalLayer];
         }
+        syncSafeAreaInsetsToWebViews(YES);
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(420 * NSEC_PER_MSEC)),
+                   dispatch_get_main_queue(), ^{
+        syncSafeAreaInsetsToWebViews(YES);
     });
 }
 
@@ -699,6 +852,7 @@ void *magnolia_ios_mpv_attach(void *ui_view_ptr) {
                 installStatusBarHooks(rootVC);
                 [rootVC setNeedsStatusBarAppearanceUpdate];
             }
+            syncSafeAreaInsetsToWebViews(YES);
         });
     };
 
@@ -731,6 +885,7 @@ void magnolia_ios_mpv_sync(void *ui_view_ptr) {
             [g_mpv_view layoutIfNeeded];
             [g_mpv_view syncMetalLayer];
         }
+        syncSafeAreaInsetsToWebViews(YES);
     });
 }
 
@@ -741,6 +896,8 @@ void magnolia_ios_mpv_detach(void) {
     pthread_mutex_unlock(&g_mpv_lock);
 
     void (^detachBlock)(void) = ^{
+        stopKeepAlivePlayer();
+        g_keep_alive_enabled = NO;
         unregisterObservers();
         if (g_mpv_view) {
             [g_mpv_view removeFromSuperview];
@@ -786,6 +943,31 @@ void magnolia_ios_set_status_bar_hidden(int hidden) {
         if (g_mpv_view) {
             [g_mpv_view syncMetalLayer];
         }
+        syncSafeAreaInsetsToWebViews(YES);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(250 * NSEC_PER_MSEC)),
+                       dispatch_get_main_queue(), ^{
+            syncSafeAreaInsetsToWebViews(YES);
+        });
+    });
+}
+
+void magnolia_ios_set_keep_alive(int enabled) {
+    BOOL flag = enabled != 0;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        g_keep_alive_enabled = flag;
+        if (flag) {
+            configureAudioSession();
+            startKeepAlivePlayer();
+        } else {
+            stopKeepAlivePlayer();
+            configureAudioSession();
+        }
+    });
+}
+
+void magnolia_ios_sync_safe_area(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        syncSafeAreaInsetsToWebViews(YES);
     });
 }
 

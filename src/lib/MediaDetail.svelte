@@ -86,10 +86,19 @@ import { invoke } from "@tauri-apps/api/core";
   let showTorrentManager = false;
   let showSubtitlePackManager = false;
   let showMoreMenu = false;
+  let moreMenuAlignLeft = false;
   let torrentManagerRefresh = 0;
   let torrentFileCache = {};
   let isPlayLoading = false;
   let detectedIsAnime = false;
+
+  function toggleMoreMenu(e) {
+    if (!showMoreMenu) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      moreMenuAlignLeft = rect.right < 220;
+    }
+    showMoreMenu = !showMoreMenu;
+  }
 
   // fetch the video files of a magnet so the selection ui/auto-matcher can run.
   // the backend asks the debrid client when one is active (no local torrent,
@@ -1510,13 +1519,13 @@ import { invoke } from "@tauri-apps/api/core";
                 <div class="more-menu-container">
                   <button
                     class="btn-standard btn-icon-only"
-                    on:click={() => showMoreMenu = !showMoreMenu}
+                    on:click={toggleMoreMenu}
                     title="More Options"
                   >
                     <i class="ri-more-fill"></i>
                   </button>
                   {#if showMoreMenu}
-                    <div class="more-menu">
+                    <div class="more-menu" class:align-left={moreMenuAlignLeft}>
                       <button class="menu-item" on:click={() => { showTorrentManager = true; showMoreMenu = false; }}>
                         <i class="ri-folder-download-line"></i>
                         <span>Manage Torrents</span>

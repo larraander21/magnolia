@@ -495,10 +495,16 @@
     border-radius: var(--border-radius-md);
     padding: var(--spacing-sm);
     min-width: 200px;
+    max-width: calc(100vw - 24px - var(--safe-left) - var(--safe-right));
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
     z-index: 10002;
     animation: slideUpMenu 0.2s cubic-bezier(0.4, 0, 0.2, 1);
     overflow: hidden;
+}
+
+.more-menu.align-left {
+    left: 0;
+    right: auto;
 }
 
 .more-menu .menu-item {

@@ -480,6 +480,26 @@ fn copy_to_clipboard(text: String) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+fn set_background_keep_alive(enabled: bool) -> Result<(), String> {
+    #[cfg(target_os = "ios")]
+    unsafe {
+        crate::mpv::ffi::magnolia_ios_set_keep_alive(if enabled { 1 } else { 0 });
+    }
+    #[cfg(not(target_os = "ios"))]
+    let _ = enabled;
+    Ok(())
+}
+
+#[tauri::command]
+fn sync_safe_area() -> Result<(), String> {
+    #[cfg(target_os = "ios")]
+    unsafe {
+        crate::mpv::ffi::magnolia_ios_sync_safe_area();
+    }
+    Ok(())
+}
+
 /// The custom traffic-light inset, kept in sync with `trafficLightPosition` in
 /// tauri.macos.conf.json. Tao normally reapplies this on every content-view
 /// `drawRect:`, but our webview is a static transparent layer over mpv and
@@ -1071,6 +1091,8 @@ pub fn run() {
             set_status_bar_hidden,
             pick_ios_folder,
             copy_to_clipboard,
+            set_background_keep_alive,
+            sync_safe_area,
             set_traffic_lights_visible,
             load_file,
             video_scaling_mode,

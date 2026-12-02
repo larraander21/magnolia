@@ -72,7 +72,7 @@
 }
 
 .video-player.fullscreen .player-header {
-    top: calc(env(safe-area-inset-top, 0px) + var(--spacing-lg));
+    top: max(14px, calc(var(--safe-top) + var(--spacing-lg)));
 }
 
 .player-header.visible {
@@ -1345,7 +1345,9 @@
 .menu-item .ri-speed-line,
 .menu-item .ri-headphone-line,
 .menu-item .ri-aspect-ratio-line,
-.menu-item .ri-bookmark-line {
+.menu-item .ri-bookmark-line,
+.menu-item .ri-radio-line,
+.menu-item .ri-play-circle-line {
     margin-right: 8px;
     font-size: 16px;
 }
@@ -2986,7 +2988,7 @@ html.mobile .player-header {
 }
 
 html.ios .player-header {
-    top: max(14px, var(--safe-top));
+    top: max(14px, calc(var(--safe-top) + 6px));
 }
 
 html.mobile .player-title {
@@ -3081,7 +3083,8 @@ html.mobile .episodes-island {
 html.mobile .player-track-dropdown,
 html.mobile .submenu:not(.scaling-dropdown),
 html.mobile .settings-submenu,
-html.mobile .stats-submenu {
+html.mobile .stats-submenu,
+html.mobile .zoom-submenu {
     position: fixed;
     left: auto !important;
     top: auto !important;
@@ -3238,7 +3241,8 @@ html.mobile .mobile-submenu-behind {
     html.mobile .player-track-dropdown,
     html.mobile .submenu:not(.scaling-dropdown),
     html.mobile .settings-submenu,
-    html.mobile .stats-submenu {
+    html.mobile .stats-submenu,
+    html.mobile .zoom-submenu {
         bottom: calc(84px + var(--safe-bottom));
         max-height: calc(100dvh - 134px - var(--safe-top) - var(--safe-bottom));
     }

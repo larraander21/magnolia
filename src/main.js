@@ -9,6 +9,7 @@ import './styles/file-selector.css'
 import './styles/fonts.css'
 import 'remixicon/fonts/remixicon.css'
 import { mount } from 'svelte'
+import { invoke } from '@tauri-apps/api/core'
 import App from './App.svelte'
 import { isMacOS, isIOS, isMobile } from './lib/utils/platform.js'
 
@@ -22,6 +23,13 @@ if (isMacOS) {
 }
 if (isIOS) {
   document.documentElement.classList.add('ios');
+  const syncSafeArea = () => invoke('sync_safe_area').catch(() => {});
+  syncSafeArea();
+  window.addEventListener('resize', syncSafeArea);
+  window.addEventListener('orientationchange', () => {
+    syncSafeArea();
+    setTimeout(syncSafeArea, 250);
+  });
 }
 if (isMobile) {
   document.documentElement.classList.add('mobile');

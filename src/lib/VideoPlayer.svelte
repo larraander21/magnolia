@@ -202,6 +202,7 @@ import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTV
   let clearCacheAfterWatch = false;
   let hideChapterMarkers = false;
   let forceStereoAudio = false;
+  let keepAliveEnabled = false;
   // "gpu" | "sw" on the linux x11 video path, null elsewhere (no scaling menu)
   let scalingMode = null;
   let videoScaling = "balanced";
@@ -2164,6 +2165,29 @@ let currentSkipSection = null;
     }
   }
 
+  async function openInOutplayer() {
+    if (!src) return;
+    try {
+      if (playing) {
+        await invoke("cycle_pause").catch(() => {});
+      }
+      const outplayerUrl = `outplayer://${src.replace(/ /g, "%20")}`;
+      await invoke("open_external_url", { url: outplayerUrl });
+      closeAllMenus();
+    } catch (error) {
+      console.error("Failed to open in Outplayer:", error);
+    }
+  }
+
+  async function toggleKeepAlive() {
+    keepAliveEnabled = !keepAliveEnabled;
+    try {
+      await invoke("set_background_keep_alive", { enabled: keepAliveEnabled });
+    } catch (error) {
+      console.error("Failed to toggle background keep alive:", error);
+    }
+  }
+
   async function copyStreamLink() {
     if (!src) return;
     try {
@@ -3088,6 +3112,9 @@ let currentSkipSection = null;
   onDestroy(async () => {
     if (isIOS) {
       invoke("set_status_bar_hidden", { hidden: false }).catch(() => {});
+      if (keepAliveEnabled) {
+        invoke("set_background_keep_alive", { enabled: false }).catch(() => {});
+      }
     }
     clearTimeout(stallTimer);
     // the interval only saves every 10s, so flush the final position on close
@@ -3562,6 +3589,18 @@ let currentSkipSection = null;
             {/if}
 
             <!-- Actions -->
+            {#if isIOS}
+              <button
+                class="player-track-option menu-item"
+                on:click|stopPropagation={toggleKeepAlive}
+              >
+                <span class="player-track-info">
+                  <i class="ri-radio-line"></i> Keep alive
+                </span>
+                <span class="menu-toggle-indicator" class:on={keepAliveEnabled}></span>
+              </button>
+            {/if}
+
             {#if isIOS && src}
               <button
                 class="player-track-option menu-item"
@@ -3569,6 +3608,14 @@ let currentSkipSection = null;
               >
                 <span class="player-track-info">
                   <i class="ri-external-link-line"></i> Open in VLC
+                </span>
+              </button>
+              <button
+                class="player-track-option menu-item"
+                on:click|stopPropagation={openInOutplayer}
+              >
+                <span class="player-track-info">
+                  <i class="ri-play-circle-line"></i> Open in Outplayer
                 </span>
               </button>
             {:else if !isMobile}
