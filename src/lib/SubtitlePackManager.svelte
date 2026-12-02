@@ -333,6 +333,12 @@
     align-items: center;
     justify-content: center;
     z-index: 10000;
+    padding: calc(12px + var(--safe-top)) calc(12px + var(--safe-right)) calc(12px + var(--safe-bottom)) calc(12px + var(--safe-left));
+    box-sizing: border-box;
+  }
+
+  :global(html.mobile) .spm-overlay {
+    z-index: 10050;
   }
 
   .spm-modal {
@@ -342,10 +348,15 @@
     width: 92%;
     max-width: 800px;
     max-height: 86vh;
+    max-height: calc(100dvh - 24px - var(--safe-top) - var(--safe-bottom));
     display: flex;
     flex-direction: column;
     overflow: hidden;
     box-shadow: 0 24px 64px rgba(0, 0, 0, 0.7);
+  }
+
+  :global(html.mobile) .spm-modal {
+    width: 100%;
   }
 
   .spm-header {

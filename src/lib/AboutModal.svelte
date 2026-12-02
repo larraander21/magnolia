@@ -65,6 +65,12 @@
     align-items: center;
     z-index: 9750;
     backdrop-filter: blur(8px);
+    padding: calc(12px + var(--safe-top)) calc(12px + var(--safe-right)) calc(12px + var(--safe-bottom)) calc(12px + var(--safe-left));
+    box-sizing: border-box;
+  }
+
+  :global(html.mobile) .modal-overlay {
+    z-index: 10050;
   }
 
   .modal-content {

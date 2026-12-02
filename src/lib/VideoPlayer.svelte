@@ -1573,6 +1573,16 @@ let currentSkipSection = null;
     );
   }
 
+  $: anyMenuOpen =
+    showPlayerMenu ||
+    showChaptersMenu ||
+    showAudioSubmenu ||
+    showSubtitleSubmenu ||
+    showSubtitleSettings ||
+    showStatsSubmenu ||
+    showScalingSubmenu ||
+    showEpisodesPanel;
+
   function scheduleControlsHide() {
     clearTimeout(controlsTimeout);
     const delay = isMobile ? 3500 : CONTROLS_HIDE_TIMEOUT;
@@ -2925,7 +2935,10 @@ let currentSkipSection = null;
   ></div>
 
   {#if isMobile && !loading}
-    <div class="center-touch-controls" class:visible={showControls}>
+    <div
+      class="center-touch-controls"
+      class:visible={showControls && !anyMenuOpen}
+    >
       <button
         type="button"
         class="center-ctrl-btn seek-btn"

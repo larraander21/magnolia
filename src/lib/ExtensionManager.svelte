@@ -410,6 +410,12 @@
     align-items: center;
     z-index: 9750;
     backdrop-filter: blur(8px);
+    padding: calc(12px + var(--safe-top)) calc(12px + var(--safe-right)) calc(12px + var(--safe-bottom)) calc(12px + var(--safe-left));
+    box-sizing: border-box;
+  }
+
+  :global(html.mobile) .modal-overlay {
+    z-index: 10050;
   }
 
   .modal-content {
@@ -417,11 +423,16 @@
     width: 92%;
     max-width: 680px;
     max-height: 85vh;
+    max-height: calc(100dvh - 24px - var(--safe-top) - var(--safe-bottom));
     border-radius: var(--border-radius-lg);
     display: flex;
     flex-direction: column;
     overflow: hidden;
     border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  :global(html.mobile) .modal-content {
+    width: 100%;
   }
 
   .modal-header {

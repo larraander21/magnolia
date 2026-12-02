@@ -2928,7 +2928,7 @@ html:not(.macos):not(.ios) .player-track-dropdown {
     align-items: center;
     justify-content: center;
     gap: 28px;
-    z-index: 22;
+    z-index: 18;
     opacity: 0;
     pointer-events: none;
     transition: opacity 0.25s cubic-bezier(0.4, 0, 0.2, 1);
@@ -3075,18 +3075,19 @@ html.mobile .episodes-island {
 
 /* Compact mobile menus & submenus with sticky Back button */
 html.mobile .player-track-dropdown,
-html.mobile .submenu,
+html.mobile .submenu:not(.scaling-dropdown),
 html.mobile .settings-submenu,
 html.mobile .stats-submenu {
     position: fixed;
     left: auto !important;
     top: auto !important;
     right: calc(12px + var(--safe-right));
-    bottom: calc(74px + var(--safe-bottom));
+    bottom: calc(96px + var(--safe-bottom));
+    z-index: 1002;
     width: min(300px, calc(100vw - 24px - var(--safe-left) - var(--safe-right)));
     min-width: 0;
     max-width: none;
-    max-height: calc(100dvh - 132px - var(--safe-top) - var(--safe-bottom));
+    max-height: calc(100dvh - 172px - var(--safe-top) - var(--safe-bottom));
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
     transform-origin: bottom right;
@@ -3095,13 +3096,38 @@ html.mobile .stats-submenu {
     animation: pipMenuIn 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-html.mobile .submenu {
+html.mobile .submenu:not(.scaling-dropdown) {
     animation-name: pipSubmenuIn;
 }
 
 html.mobile .settings-submenu,
 html.mobile .stats-submenu {
     width: min(320px, calc(100vw - 24px - var(--safe-left) - var(--safe-right)));
+}
+
+@media (max-height: 500px) {
+    html.mobile .controls {
+        padding: 10px calc(14px + var(--safe-right)) calc(10px + var(--safe-bottom)) calc(14px + var(--safe-left));
+        gap: 8px;
+    }
+
+    html.mobile .player-track-dropdown,
+    html.mobile .submenu:not(.scaling-dropdown),
+    html.mobile .settings-submenu,
+    html.mobile .stats-submenu {
+        bottom: calc(84px + var(--safe-bottom));
+        max-height: calc(100dvh - 138px - var(--safe-top) - var(--safe-bottom));
+    }
+
+    html.mobile .center-ctrl-btn {
+        width: 48px;
+        height: 48px;
+    }
+
+    html.mobile .center-ctrl-btn.play-pause-btn {
+        width: 60px;
+        height: 60px;
+    }
 }
 
 html.mobile .settings-submenu {

@@ -1231,13 +1231,137 @@ body {
   }
 }
 
+:global(html.mobile) .modal-overlay {
+  z-index: 10050;
+  padding: 0;
+}
+
+:global(html.mobile) .selection-loading-overlay {
+  z-index: 10060;
+}
+
+:global(html.mobile) .modal-content {
+  height: 100vh;
+  height: 100dvh;
+  max-height: 100dvh;
+  border-radius: 0;
+  border: none;
+  padding-top: var(--safe-top);
+  padding-bottom: var(--safe-bottom);
+  padding-left: var(--safe-left);
+  padding-right: var(--safe-right);
+  box-sizing: border-box;
+}
+
+:global(html.mobile) .modal-header {
+  padding: 12px 16px 8px;
+  align-items: center;
+  gap: 12px;
+}
+
+:global(html.mobile) .modal-header .close-btn {
+  position: static;
+  width: 36px;
+  height: 36px;
+  font-size: 20px;
+  margin-right: -4px;
+  z-index: auto;
+}
+
+:global(html.mobile) .previous-source {
+  margin: 0 16px 8px;
+}
+
+:global(html.mobile) .search-row {
+  padding: 0 16px 10px;
+  gap: 8px;
+}
+
+:global(html.mobile) .query-input {
+  font-size: 16px;
+}
+
+:global(html.mobile) .progress-row {
+  padding: 0 16px 8px;
+}
+
+:global(html.mobile) .filters-bar {
+  padding-left: 16px;
+  padding-right: 16px;
+}
+
+:global(html.mobile) .toolbar {
+  padding: 8px 16px 10px;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+:global(html.mobile) .filter-input-wrap {
+  flex: 1 1 130px;
+  min-width: 0;
+}
+
+:global(html.mobile) .filter-input {
+  width: 100%;
+  min-width: 0;
+  font-size: 14px;
+}
+
+:global(html.mobile) .toolbar .result-count {
+  white-space: nowrap;
+  font-size: 11px;
+}
+
+:global(html.mobile) .sort-trigger {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 @media (max-width: 600px) {
   .modal-overlay {
+    z-index: 10050;
     padding: 0;
+  }
+
+  .selection-loading-overlay {
+    z-index: 10060;
   }
 
   .modal-content {
     height: 100vh;
+    height: 100dvh;
+    max-height: 100dvh;
     border-radius: 0;
+    border: none;
+    padding-top: var(--safe-top);
+    padding-bottom: var(--safe-bottom);
+    padding-left: var(--safe-left);
+    padding-right: var(--safe-right);
+    box-sizing: border-box;
+  }
+
+  .modal-header {
+    padding: 12px 16px 8px;
+    align-items: center;
+  }
+
+  .toolbar {
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .filter-input-wrap {
+    flex: 1 1 130px;
+    min-width: 0;
+  }
+
+  .filter-input {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .toolbar .result-count,
+  .sort-trigger {
+    white-space: nowrap;
   }
 }

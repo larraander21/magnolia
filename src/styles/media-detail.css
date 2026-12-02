@@ -41,7 +41,7 @@
     background: rgba(255, 255, 255, 0.25);
 }
 
-.close-btn {
+.detail-overlay .close-btn {
     position: fixed;
     top: calc(var(--titlebar-total-height) + var(--spacing-lg));
     left: calc(var(--spacing-lg) + var(--safe-left));
@@ -56,7 +56,7 @@
     transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
-.close-btn:hover {
+.detail-overlay .close-btn:hover {
     background: rgba(255, 255, 255, 0.15);
     transform: scale(1.05);
     border-color: rgba(255, 255, 255, 0.3);
@@ -2397,7 +2397,7 @@ html.mobile .keyboard-shortcuts {
     display: none;
 }
 
-html.mobile .close-btn {
+html.mobile .detail-overlay .close-btn {
     top: calc(var(--titlebar-total-height) + 10px);
     left: calc(12px + var(--safe-left));
     width: 40px;
