@@ -147,6 +147,11 @@ jobs:
           print("parche aplicado")
           PYEOF
 
+      # Cache de Rust: las siguientes compilaciones tardan mucho menos
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
       # Genera el proyecto de Xcode (solo funciona en macOS)
       - name: Inicializar Tauri iOS
         run: npx tauri ios init
@@ -174,7 +179,8 @@ jobs:
           if [ -n "$IPA" ]; then
             cp "$IPA" out/magnolia.ipa
           else
-            APP=$(find src-tauri/gen/apple "$HOME/Library/Developer/Xcode/DerivedData" -name "*.app" -path "*Release-iphoneos*" 2>/dev/null | head -n 1)
+            APP=$(find "$HOME/Library/Developer/Xcode/DerivedData" src-tauri/gen/apple -type d -name "Magnolia.app" -ipath "*release-iphoneos*" 2>/dev/null | head -n 1)
+            echo "APP encontrado: $APP"
             if [ -n "$APP" ]; then
               mkdir -p Payload
               cp -R "$APP" Payload/
