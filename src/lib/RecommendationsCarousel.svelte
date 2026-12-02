@@ -378,6 +378,28 @@ function formatDate(dateStr) {
   return new Date(dateStr).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
 }
 
+let touchStartX = 0;
+let touchStartY = 0;
+let touchActive = false;
+
+function handleTouchStart(event) {
+  if (!event.touches || event.touches.length !== 1) return;
+  touchStartX = event.touches[0].clientX;
+  touchStartY = event.touches[0].clientY;
+  touchActive = true;
+}
+
+function handleTouchEnd(event) {
+  if (!touchActive || !event.changedTouches || event.changedTouches.length === 0) return;
+  touchActive = false;
+  if (displayedRecommendations.length <= 1) return;
+  const dx = event.changedTouches[0].clientX - touchStartX;
+  const dy = event.changedTouches[0].clientY - touchStartY;
+  if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+    navigateRecommendation(dx < 0 ? 'next' : 'prev');
+  }
+}
+
 function getGenres(item) {
   if (item.genre_ids && item.genre_ids.length > 0) {
     const genreMap = {
@@ -418,7 +440,12 @@ function getGenres(item) {
     </div>
   </div>
 {:else if displayedRecommendations.length > 0 && currentItem}
-  <div class="recommendations-featured" style="--backdrop-color: {backdropColor}; --prominent-color: {prominentColor}; --text-color: {textColor}">
+  <div
+    class="recommendations-featured"
+    style="--backdrop-color: {backdropColor}; --prominent-color: {prominentColor}; --text-color: {textColor}"
+    on:touchstart|passive={handleTouchStart}
+    on:touchend|passive={handleTouchEnd}
+  >
     <div class="featured-backdrop">
       {#each backdropImages as img (img.id)}
         <img 

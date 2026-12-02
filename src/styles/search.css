@@ -243,3 +243,93 @@
         transform: translateY(0);
     }
 }
+
+.search-clear-btn {
+    position: absolute;
+    right: 6px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    border: none;
+    background: rgba(255, 255, 255, 0.1);
+    color: var(--text-secondary);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    font-size: 16px;
+    padding: 0;
+    transition: background 0.15s ease, color 0.15s ease;
+}
+
+.search-clear-btn:hover,
+.search-clear-btn:active {
+    background: rgba(255, 255, 255, 0.2);
+    color: var(--text-primary);
+}
+
+html.mobile .search-wrapper,
+html.mobile .search-wrapper.expanded {
+    max-width: none;
+    width: 100%;
+}
+
+html.mobile .search-input {
+    font-size: 16px;
+    padding: 8px 38px 8px 14px;
+    height: 36px;
+}
+
+html.mobile .search-wrapper.expanded .search-input {
+    border-radius: 18px;
+}
+
+html.mobile .search-results,
+html.mobile .search-wrapper.expanded .search-results {
+    position: fixed;
+    top: var(--titlebar-total-height);
+    left: 0;
+    right: 0;
+    min-width: 0;
+    width: 100%;
+    max-height: calc(100dvh - var(--titlebar-total-height));
+    border-radius: 0;
+    border-left: none;
+    border-right: none;
+    padding-bottom: var(--safe-bottom);
+    -webkit-overflow-scrolling: touch;
+}
+
+html.mobile .search-result-item {
+    padding: 12px calc(16px + var(--safe-right)) 12px calc(16px + var(--safe-left));
+}
+
+@media (max-width: 768px) {
+    .search-wrapper,
+    .search-wrapper.expanded {
+        max-width: none;
+        width: 100%;
+    }
+
+    .search-input {
+        font-size: 16px;
+        padding: 8px 38px 8px 14px;
+    }
+
+    .search-results,
+    .search-wrapper.expanded .search-results {
+        position: fixed;
+        top: var(--titlebar-total-height);
+        left: 0;
+        right: 0;
+        min-width: 0;
+        width: 100%;
+        max-height: calc(100dvh - var(--titlebar-total-height));
+        border-radius: 0;
+        border-left: none;
+        border-right: none;
+        padding-bottom: var(--safe-bottom);
+    }
+}

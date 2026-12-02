@@ -20,131 +20,50 @@ jobs:
       - name: Instalar dependencias
         run: npm install
 
-      # Convierte main.rs en lib.rs y desactiva mpv en iOS (etapa 1)
-      - name: Parchear Magnolia para iOS
+      # Parche de librqbit-dualstack-sockets: en iOS usar bind_device_by_index como en macOS
+      - name: Parchear librqbit-dualstack-sockets para iOS
         run: |
           python3 - <<'PYEOF'
-          import re, pathlib
+          import io, pathlib, tarfile, urllib.request
 
           root = pathlib.Path("src-tauri")
-
-          def edit(rel, pairs):
-              p = root / rel
-              s = p.read_text()
-              for old, new in pairs:
-                  assert old in s, f"no encontrado en {rel}: {old[:60]!r}"
-                  s = s.replace(old, new, 1)
-              p.write_text(s)
-
-          # 1) main.rs -> lib.rs con punto de entrada movil
-          main_src = (root / "src/main.rs").read_text()
-          main_src = main_src.replace(
-              '// Prevents additional console window on Windows in release, DO NOT REMOVE!!\n'
-              '#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]\n', '', 1)
-          assert "\nfn main() {" in main_src
-          main_src = main_src.replace(
-              "\nfn main() {",
-              "\n#[cfg_attr(mobile, tauri::mobile_entry_point)]\npub fn run() {", 1)
-          marker = "            // ── initialise libmpv and embed it under the WebView ──────────\n"
-          assert marker in main_src
-          main_src = main_src.replace(marker, '            #[cfg(not(target_os = "ios"))]\n' + marker, 1)
-          (root / "src/lib.rs").write_text(main_src)
-          (root / "src/main.rs").write_text(
-              '// Prevents additional console window on Windows in release, DO NOT REMOVE!!\n'
-              '#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]\n\n'
-              'fn main() {\n    magnolia_tauri_app_lib::run()\n}\n')
-
-          # 2) Cargo.toml: [lib] y dependencias solo de escritorio
-          edit("Cargo.toml", [
-              ("[workspace]\n",
-               '[lib]\nname = "magnolia_tauri_app_lib"\ncrate-type = ["staticlib", "cdylib", "rlib"]\n\n[workspace]\n'),
-              ('fix-path-env = { git = "https://github.com/tauri-apps/fix-path-env-rs" }\n', ''),
-              ('keepawake = "0.6.0"\n', ''),
-              ("[target.'cfg(target_os = \"linux\")'.dependencies]",
-               "[target.'cfg(not(target_os = \"ios\"))'.dependencies]\n"
-               'fix-path-env = { git = "https://github.com/tauri-apps/fix-path-env-rs" }\n'
-               'keepawake = "0.6.0"\n\n'
-               "[target.'cfg(target_os = \"linux\")'.dependencies]"),
-          ])
-
-          # 3) build.rs: en iOS no se enlaza mpv/soia
-          edit("build.rs", [
-              ('    let target_triple = env::var("TARGET").unwrap_or_default();\n',
-               '    let target_triple = env::var("TARGET").unwrap_or_default();\n\n'
-               '    if target_os == "ios" {\n'
-               '        println!("cargo:rerun-if-changed=build.rs");\n'
-               '        tauri_build::build();\n'
-               '        return;\n'
-               '    }\n'),
-          ])
-
-          # 4) ffi.rs: stubs de mpv y soia para iOS (sin reproductor por ahora)
-          edit("src/mpv/ffi.rs", [
-              ('unsafe extern "C" {\n    pub(super) fn mpv_create() -> *mut c_void;',
-               '#[cfg(not(target_os = "ios"))]\nunsafe extern "C" {\n    pub(super) fn mpv_create() -> *mut c_void;'),
-              ('#[cfg(not(target_os = "macos"))]\n#[link(name = "soia_utils")]',
-               '#[cfg(not(any(target_os = "macos", target_os = "ios")))]\n#[link(name = "soia_utils")]'),
-          ])
-          with open(root / "src/mpv/ffi.rs", "a") as f:
-              f.write('''
-          // ── iOS: sin libmpv por ahora, stubs que fallan limpiamente ──────────────
-          #[cfg(target_os = "ios")]
-          mod ios_stubs {
-              use super::*;
-              pub(in crate::mpv) unsafe fn mpv_create() -> *mut c_void { std::ptr::null_mut() }
-              pub(in crate::mpv) unsafe fn mpv_request_log_messages(_c: *mut c_void, _l: *const c_char) -> c_int { -1 }
-              pub(in crate::mpv) unsafe fn mpv_initialize(_c: *mut c_void) -> c_int { -1 }
-              pub(in crate::mpv) unsafe fn mpv_command(_c: *mut c_void, _a: *const *const c_char) -> c_int { -1 }
-              pub(in crate::mpv) unsafe fn mpv_set_option(_c: *mut c_void, _n: *const c_char, _f: mpv_format, _d: *mut c_void) -> c_int { -1 }
-              pub(in crate::mpv) unsafe fn mpv_set_option_string(_c: *mut c_void, _n: *const c_char, _d: *const c_char) -> c_int { -1 }
-              pub(in crate::mpv) unsafe fn mpv_destroy(_c: *mut c_void) {}
-              pub(in crate::mpv) unsafe fn mpv_terminate_destroy(_c: *mut c_void) {}
-              pub(in crate::mpv) unsafe fn mpv_create_client(_c: *mut c_void, _n: *const c_char) -> *mut c_void { std::ptr::null_mut() }
-              pub(in crate::mpv) unsafe fn mpv_observe_property(_c: *mut c_void, _u: u64, _n: *const c_char, _f: mpv_format) -> c_int { -1 }
-              pub(in crate::mpv) unsafe fn mpv_wait_event(_c: *mut c_void, _t: f64) -> *mut MpvEvent { std::ptr::null_mut() }
-              pub(in crate::mpv) unsafe fn mpv_get_property_string(_c: *mut c_void, _n: *const c_char) -> *mut c_char { std::ptr::null_mut() }
-              pub(in crate::mpv) unsafe fn mpv_free(_d: *mut c_void) {}
-
-              pub(crate) unsafe fn soia_utils_create(_m: *mut c_void, _w: *const c_void, _d: *const c_void, _mode: i32, _p: *const c_char, _s: *const c_char) -> *mut SoiaUtils { std::ptr::null_mut() }
-              pub(crate) unsafe fn soia_utils_render_target_resize(_u: *mut SoiaUtils, _w: u32, _h: u32) {}
-              pub(crate) unsafe fn soia_utils_render_context_update(_u: *mut SoiaUtils) {}
-              pub(crate) unsafe fn soia_utils_uses_render_context(_u: *mut SoiaUtils) -> i32 { 0 }
-              pub(crate) unsafe fn soia_utils_destroy(_u: *mut SoiaUtils) {}
-          }
-          #[cfg(target_os = "ios")]
-          pub(crate) use ios_stubs::*;
-          ''')
-
-          # 5) event_loop.rs: keepawake no existe en iOS
-          edit("src/mpv/event_loop.rs", [
-              ("use keepawake::{Builder, KeepAwake};\n",
-               '#[cfg(not(target_os = "ios"))]\nuse keepawake::{Builder, KeepAwake};\n'
-               '#[cfg(target_os = "ios")]\nstruct KeepAwake;\n'
-               '#[cfg(target_os = "ios")]\n#[derive(Default)]\nstruct Builder;\n'
-               '#[cfg(target_os = "ios")]\nimpl Builder {\n'
-               '    fn display(self, _: bool) -> Self { self }\n'
-               '    fn idle(self, _: bool) -> Self { self }\n'
-               '    fn create(self) -> Result<KeepAwake, String> { Ok(KeepAwake) }\n}\n'),
-          ])
-
-          # 6) librqbit-dualstack-sockets: en iOS usar bind_device_by_index como en macOS
-          import urllib.request, tarfile, io
           CRATE = "librqbit-dualstack-sockets-0.7.0"
-          data = urllib.request.urlopen(f"https://static.crates.io/crates/librqbit-dualstack-sockets/{CRATE}.crate").read()
-          tarfile.open(fileobj=io.BytesIO(data), mode="r:gz").extractall(root / "vendor")
-          edit(f"vendor/{CRATE}/src/bind_device.rs", [
-              ('    #[cfg(target_os = "macos")]\n    pub fn bind_sref',
-               '    #[cfg(any(target_os = "macos", target_os = "ios"))]\n    pub fn bind_sref'),
-              ('    #[cfg(not(any(target_os = "macos", windows)))]',
-               '    #[cfg(not(any(target_os = "macos", target_os = "ios", windows)))]'),
-          ])
-          edit("Cargo.toml", [
-              ('librqbit = { path = "vendor/librqbit" }\n',
-               'librqbit = { path = "vendor/librqbit" }\n'
-               f'librqbit-dualstack-sockets = {{ path = "vendor/{CRATE}" }}\n'),
-          ])
+          crate_dir = root / "vendor" / CRATE
 
-          print("parche aplicado")
+          if not crate_dir.exists():
+              data = urllib.request.urlopen(
+                  f"https://static.crates.io/crates/librqbit-dualstack-sockets/{CRATE}.crate"
+              ).read()
+              tarfile.open(fileobj=io.BytesIO(data), mode="r:gz").extractall(root / "vendor")
+
+          bind_path = crate_dir / "src/bind_device.rs"
+          src = bind_path.read_text()
+          replacements = [
+              (
+                  '    #[cfg(target_os = "macos")]\n    pub fn bind_sref',
+                  '    #[cfg(any(target_os = "macos", target_os = "ios"))]\n    pub fn bind_sref',
+              ),
+              (
+                  '    #[cfg(not(any(target_os = "macos", windows)))]',
+                  '    #[cfg(not(any(target_os = "macos", target_os = "ios", windows)))]',
+              ),
+          ]
+          for old, new in replacements:
+              if new not in src:
+                  assert old in src, f"no encontrado en bind_device.rs: {old!r}"
+                  src = src.replace(old, new, 1)
+          bind_path.write_text(src)
+
+          cargo_path = root / "Cargo.toml"
+          cargo = cargo_path.read_text()
+          patch_line = f'librqbit-dualstack-sockets = {{ path = "vendor/{CRATE}" }}\n'
+          if patch_line not in cargo:
+              anchor = 'librqbit = { path = "vendor/librqbit" }\n'
+              assert anchor in cargo, "no encontrado librqbit en Cargo.toml"
+              cargo = cargo.replace(anchor, anchor + patch_line, 1)
+              cargo_path.write_text(cargo)
+
+          print("parche librqbit-dualstack-sockets aplicado")
           PYEOF
 
       # Cache de Rust: las siguientes compilaciones tardan mucho menos
@@ -155,6 +74,65 @@ jobs:
       # Genera el proyecto de Xcode (solo funciona en macOS)
       - name: Inicializar Tauri iOS
         run: npx tauri ios init
+
+      # Añade MPVKit (SPM) a project.yml, regenera el proyecto Xcode y actualiza Info.plist
+      - name: Configurar MPVKit e Info.plist
+        run: |
+          ruby -ryaml -e '
+            path = "src-tauri/gen/apple/project.yml"
+            doc = YAML.load_file(path)
+
+            doc["packages"] ||= {}
+            doc["packages"]["MPVKit"] = {
+              "url" => "https://github.com/mpvkit/MPVKit.git",
+              "exactVersion" => "1.0.0"
+            }
+
+            target = doc.fetch("targets").fetch("magnolia-tauri-app_iOS")
+            target["dependencies"] ||= []
+            unless target["dependencies"].any? { |d| d.is_a?(Hash) && d["package"] == "MPVKit" }
+              target["dependencies"] << { "package" => "MPVKit", "product" => "MPVKit" }
+            end
+
+            File.write(path, YAML.dump(doc))
+          '
+          cat src-tauri/gen/apple/project.yml
+
+          (cd src-tauri/gen/apple && xcodegen generate)
+
+          python3 - <<'PYEOF'
+          import pathlib, plistlib
+
+          plist_path = pathlib.Path("src-tauri/gen/apple/magnolia-tauri-app_iOS/Info.plist")
+          with plist_path.open("rb") as f:
+              plist = plistlib.load(f)
+
+          ats = plist.get("NSAppTransportSecurity") or {}
+          ats["NSAllowsArbitraryLoads"] = True
+          ats["NSAllowsLocalNetworking"] = True
+          plist["NSAppTransportSecurity"] = ats
+
+          plist["UIStatusBarStyle"] = "UIStatusBarStyleLightContent"
+          plist["UIViewControllerBasedStatusBarAppearance"] = False
+          plist["UIBackgroundModes"] = ["audio"]
+          plist["UISupportedInterfaceOrientations"] = [
+              "UIInterfaceOrientationPortrait",
+              "UIInterfaceOrientationLandscapeLeft",
+              "UIInterfaceOrientationLandscapeRight",
+          ]
+
+          with plist_path.open("wb") as f:
+              plistlib.dump(plist, f)
+
+          print("Info.plist actualizado:")
+          print(plist_path.read_text())
+          PYEOF
+
+      - name: Resolver dependencias SPM (MPVKit)
+        run: |
+          /usr/bin/xcodebuild -resolvePackageDependencies \
+            -project src-tauri/gen/apple/magnolia-tauri-app.xcodeproj \
+            -scheme magnolia-tauri-app_iOS
 
       # Desactiva la firma: Sideloadly firmara con tu Apple ID
       - name: Desactivar firma de codigo
@@ -175,19 +153,21 @@ jobs:
       - name: Empaquetar .ipa
         run: |
           mkdir -p out
-          IPA=$(find src-tauri/gen/apple -name "*.ipa" | head -n 1)
+          IPA=$(find src-tauri/gen/apple -name "*.ipa" 2>/dev/null | head -n 1)
           if [ -n "$IPA" ]; then
             cp "$IPA" out/magnolia.ipa
           else
             APP=$(find "$HOME/Library/Developer/Xcode/DerivedData" src-tauri/gen/apple -type d -name "Magnolia.app" -ipath "*release-iphoneos*" 2>/dev/null | head -n 1)
             echo "APP encontrado: $APP"
             if [ -n "$APP" ]; then
+              rm -rf Payload
               mkdir -p Payload
               cp -R "$APP" Payload/
               zip -r out/magnolia.ipa Payload
             fi
           fi
           ls -la out
+          test -f out/magnolia.ipa
 
       - uses: actions/upload-artifact@v4
         with:

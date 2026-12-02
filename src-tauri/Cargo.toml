@@ -9,6 +9,10 @@ edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
+[lib]
+name = "magnolia_tauri_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
 [workspace]
 members = ["crates/magnolia-core"]
 
@@ -32,15 +36,17 @@ magnolia-core = { path = "crates/magnolia-core" }
 
 reqwest = { version = "0.13", features = ["json", "blocking", "query"] }
 chrono = "0.4"
-fix-path-env = { git = "https://github.com/tauri-apps/fix-path-env-rs" }
 gag = "1.0"
 
 # libmpv integration
 libc = "0.2"
 cfg-if = "1.0"
-keepawake = "0.6.0"
 raw-window-handle = "0.6"
 tauri-plugin-os = "2.3.2"
+
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+fix-path-env = { git = "https://github.com/tauri-apps/fix-path-env-rs" }
+keepawake = "0.6.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = "2.0"

@@ -21,7 +21,7 @@
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { invoke } from "@tauri-apps/api/core";
   import { setupLogging } from "./lib/consoleLogger.js";
-  import { isLinux, isMacOS } from "./lib/utils/platform.js";
+  import { isLinux, isMacOS, isMobile } from "./lib/utils/platform.js";
   import { scrollHoverGuard } from "./lib/utils/scrollHoverGuard.js";
   import { HOME_ROWS } from "./lib/browseLists.js";
   
@@ -78,6 +78,22 @@
 
     window.addEventListener("openMediaDetail", (e) => {
       openMedia(e.detail);
+    });
+
+    window.addEventListener("goHome", () => {
+      selectedMedia = null;
+      viewAllData = null;
+      mediaHistory = [];
+      historyIndex = -1;
+      titleBarAccentColor = null;
+      searchActive = false;
+      settingsActive = false;
+      requestAnimationFrame(() => {
+        const scrollContainer = document.getElementById('main-content');
+        if (scrollContainer) {
+          scrollContainer.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+      });
     });
 
     window.addEventListener("updateTitleBarColor", (e) => {
@@ -338,7 +354,7 @@
     />
   {/if}
 
-  <div class="titlebar-wrapper" class:hidden={showVideoPlayer && (pipMode || !videoControlsVisible)}>
+  <div class="titlebar-wrapper" class:hidden={showVideoPlayer && (isMobile || pipMode || !videoControlsVisible)}>
     <TitleBar 
       bind:searchActive 
       bind:settingsActive
@@ -417,7 +433,9 @@
     {/if}
   {/if}
   
-  <Updater />
+  {#if !isMobile}
+    <Updater />
+  {/if}
 
   {#if isLinux}
     <WindowResizeHandles />

@@ -16,6 +16,7 @@
     justify-content: center;
     align-items: center;
     backdrop-filter: blur(8px);
+    padding: calc(12px + var(--safe-top)) calc(12px + var(--safe-right)) calc(12px + var(--safe-bottom)) calc(12px + var(--safe-left));
 }
 
 .file-selector-modal .modal-content {
@@ -23,6 +24,7 @@
     width: 95%;
     max-width: 1100px;
     max-height: 85vh;
+    max-height: 85dvh;
     border-radius: var(--border-radius-lg);
     border: 1px solid rgba(255, 255, 255, 0.08);
     display: flex;

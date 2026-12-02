@@ -10,3 +10,6 @@ const current = platform();
 export const isMacOS = current === "macos";
 export const isWindows = current === "windows";
 export const isLinux = current === "linux";
+export const isIOS = current === "ios";
+export const isAndroid = current === "android";
+export const isMobile = isIOS || isAndroid;

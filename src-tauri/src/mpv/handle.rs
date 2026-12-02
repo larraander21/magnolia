@@ -1,5 +1,5 @@
 use super::event_loop::mpv_event_loop;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios"))]
 use super::ffi::ensure_numeric_locale_for_mpv;
 use super::ffi::{
     mpv_command, mpv_create, mpv_create_client, mpv_destroy, mpv_format, mpv_free,
@@ -89,7 +89,7 @@ impl MpvHandle {
         mode: i32,
         app_handle: AppHandle,
     ) -> Result<Self, String> {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios"))]
         ensure_numeric_locale_for_mpv();
 
         // the vulkan loader doesn't pick up the moltenvk manifest bundled in
@@ -129,6 +129,40 @@ impl MpvHandle {
         // change), and sdr content keeps an sdr swapchain.
         #[cfg(target_os = "macos")]
         set_str("target-colorspace-hint", "yes");
+
+        // iOS: attach CAMetalLayer behind the transparent WKWebView and bind it via `wid`
+        // before mpv_initialize(), using MoltenVK + VideoToolbox hardware decoding.
+        #[cfg(target_os = "ios")]
+        {
+            let layer_ptr = unsafe { super::ffi::magnolia_ios_mpv_attach(raw_window as *mut c_void) };
+            if layer_ptr.is_null() {
+                unsafe { mpv_destroy(ctx) };
+                return Err("Failed to attach iOS CAMetalLayer for MPV".into());
+            }
+            let c_wid = CString::new("wid").unwrap();
+            let mut wid_val = layer_ptr as usize as i64;
+            let rc = unsafe {
+                mpv_set_option(
+                    ctx,
+                    c_wid.as_ptr(),
+                    mpv_format::MPV_FORMAT_INT64,
+                    &mut wid_val as *mut i64 as *mut c_void,
+                )
+            };
+            if rc < 0 {
+                unsafe {
+                    super::ffi::magnolia_ios_mpv_detach();
+                    mpv_destroy(ctx);
+                }
+                return Err(format!("Failed to set mpv wid on iOS (error {})", rc));
+            }
+            set_str("vo", "gpu-next");
+            set_str("gpu-api", "vulkan");
+            set_str("gpu-context", "moltenvk");
+            set_str("hwdec", "videotoolbox");
+            set_str("video-rotate", "no");
+        }
+
         // Hardware decode. On Linux the bundled ffmpeg's hw paths (nvdec/vdpau)
         // segfaulted inside avcodec_send_packet on NVIDIA driver stacks, and the
         // bundled libmpv has no GL interop for zero-copy decode anyway. On the
@@ -141,7 +175,7 @@ impl MpvHandle {
             let hwdec = std::env::var("MAGNOLIA_HWDEC").unwrap_or_else(|_| default.into());
             set_str("hwdec", &hwdec);
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "ios")))]
         set_str("hwdec", "auto");
         set_str("osc", "no");
         set_str("osd-level", "0");
@@ -152,9 +186,19 @@ impl MpvHandle {
         // The back-buffer lets short rewinds replay from RAM instead of
         // re-requesting ranges (which would reopen the torrent stream).
         set_str("cache", "yes");
-        set_str("demuxer-max-bytes", "256MiB");
-        set_str("demuxer-max-back-bytes", "64MiB");
-        set_str("demuxer-readahead-secs", "600");
+        #[cfg(target_os = "ios")]
+        {
+            // Keep RAM footprint conservative on iOS to avoid Jetsam kills.
+            set_str("demuxer-max-bytes", "64MiB");
+            set_str("demuxer-max-back-bytes", "16MiB");
+            set_str("demuxer-readahead-secs", "120");
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            set_str("demuxer-max-bytes", "256MiB");
+            set_str("demuxer-max-back-bytes", "64MiB");
+            set_str("demuxer-readahead-secs", "600");
+        }
         // Start playback as soon as the first frames are decodable instead of
         // waiting for the cache to pre-fill.
         set_str("cache-pause-initial", "no");
@@ -184,6 +228,10 @@ impl MpvHandle {
 
         let init_result = unsafe { mpv_initialize(ctx) };
         if init_result < 0 {
+            #[cfg(target_os = "ios")]
+            unsafe {
+                super::ffi::magnolia_ios_mpv_detach();
+            }
             unsafe { mpv_destroy(ctx) };
             return Err(format!("mpv_initialize failed (error {})", init_result));
         }

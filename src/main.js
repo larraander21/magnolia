@@ -10,15 +10,21 @@ import './styles/fonts.css'
 import 'remixicon/fonts/remixicon.css'
 import { mount } from 'svelte'
 import App from './App.svelte'
-import { isMacOS } from './lib/utils/platform.js'
+import { isMacOS, isIOS, isMobile } from './lib/utils/platform.js'
 
 document.addEventListener('contextmenu', (e) => e.preventDefault());
 
 // Tag the document root with the current platform so CSS can apply
 // platform-specific rules (e.g. traffic-light padding on macOS,
-// backdrop-filter workarounds on Windows/Linux).
+// safe-area and touch layout on iOS/mobile, backdrop-filter workarounds on Windows/Linux).
 if (isMacOS) {
   document.documentElement.classList.add('macos');
+}
+if (isIOS) {
+  document.documentElement.classList.add('ios');
+}
+if (isMobile) {
+  document.documentElement.classList.add('mobile');
 }
 
 const app = mount(App, {

@@ -51,6 +51,9 @@
       "dmg": {
         "background": "icons/dmg/background.png"
       }
+    },
+    "iOS": {
+      "minimumSystemVersion": "15.0"
     }
   }
 }

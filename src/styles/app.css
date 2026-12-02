@@ -1,5 +1,6 @@
 main {
   height: 100vh;
+  height: 100dvh;
   width: 100vw;
   overflow: hidden;
   display: flex;
@@ -17,6 +18,7 @@ main {
 .titlebar-wrapper.hidden {
   opacity: 0;
   transform: translateY(-100%);
+  pointer-events: none;
 }
 
 .titlebar-wrapper.hidden :global(*:not(.window-controls):not(.window-controls *)) {
@@ -27,6 +29,7 @@ main {
   flex: 1;
   overflow-y: auto;
   overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
   position: relative;
   transition: opacity 0.3s ease;
 }
@@ -39,4 +42,14 @@ main {
 
 .dashboard {
   padding: 0 var(--spacing-xl) 40px;
+}
+
+:global(html.mobile) .dashboard {
+  padding: 0 calc(12px + var(--safe-right)) calc(32px + var(--safe-bottom)) calc(12px + var(--safe-left));
+}
+
+@media (max-width: 768px) {
+  .dashboard {
+    padding: 0 calc(12px + var(--safe-right)) calc(32px + var(--safe-bottom)) calc(12px + var(--safe-left));
+  }
 }

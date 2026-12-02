@@ -57,10 +57,11 @@
 }
 
 .view-all-container {
-    padding: calc(var(--titlebar-height) + var(--spacing-3xl)) var(--spacing-3xl) var(--spacing-3xl);
+    padding: calc(var(--titlebar-total-height) + var(--spacing-3xl)) calc(var(--spacing-3xl) + var(--safe-right)) calc(var(--spacing-3xl) + var(--safe-bottom)) calc(var(--spacing-3xl) + var(--safe-left));
     max-width: 1800px;
     margin: 0 auto;
     min-height: 100vh;
+    min-height: 100dvh;
     position: relative;
     z-index: 1;
 }
@@ -141,6 +142,76 @@
     grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
     gap: calc(var(--spacing-2xl) + var(--spacing-sm));
     margin-bottom: var(--spacing-3xl);
+}
+
+html.mobile .view-all-container {
+    padding: 16px calc(12px + var(--safe-right)) calc(32px + var(--safe-bottom)) calc(12px + var(--safe-left));
+}
+
+html.mobile .view-all-header {
+    margin-bottom: 18px;
+    padding-bottom: 14px;
+    gap: 10px;
+}
+
+html.mobile .view-all-header h1 {
+    font-size: 22px;
+}
+
+html.mobile .view-all-header .view-all-title-pill {
+    font-size: 16px;
+    padding: 8px 14px;
+}
+
+html.mobile .view-all-header .back-btn {
+    min-width: auto;
+    padding: 8px 12px;
+    font-size: 13px;
+}
+
+html.mobile .view-all-header .header-spacer {
+    display: none;
+}
+
+html.mobile .view-all-grid {
+    grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+    gap: 12px;
+}
+
+@media (max-width: 768px) {
+    .view-all-container {
+        padding: 16px calc(12px + var(--safe-right)) calc(32px + var(--safe-bottom)) calc(12px + var(--safe-left));
+    }
+
+    .view-all-header {
+        margin-bottom: 18px;
+        padding-bottom: 14px;
+        gap: 10px;
+    }
+
+    .view-all-header h1 {
+        font-size: 22px;
+    }
+
+    .view-all-header .view-all-title-pill {
+        font-size: 16px;
+        padding: 8px 14px;
+    }
+
+    .view-all-header .back-btn {
+        min-width: auto;
+        padding: 8px 12px;
+        font-size: 13px;
+    }
+
+    .view-all-header .header-spacer {
+        display: none;
+    }
+
+    .view-all-grid {
+        grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+        gap: 12px;
+    }
 }
 
 .load-more-container {

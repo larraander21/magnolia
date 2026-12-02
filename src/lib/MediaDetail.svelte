@@ -22,6 +22,7 @@ import { invoke } from "@tauri-apps/api/core";
   import SubtitlePackManager from "./SubtitlePackManager.svelte";
   import Scroller from "./Scroller.svelte";
   import MediaCarousel from "./MediaCarousel.svelte";
+  import { isMobile } from "./utils/platform.js";
 
   import { createEventDispatcher } from "svelte";
 
@@ -1924,12 +1925,14 @@ import { invoke } from "@tauri-apps/api/core";
     {/if}
   </div>
 
-  <div class="keyboard-shortcuts">
-    <div class="shortcut-item">
-      <kbd>ESC</kbd>
-      <span>Close</span>
+  {#if !isMobile}
+    <div class="keyboard-shortcuts">
+      <div class="shortcut-item">
+        <kbd>ESC</kbd>
+        <span>Close</span>
+      </div>
     </div>
-  </div>
+  {/if}
 </div>
 
 {#if selectedEpisode}

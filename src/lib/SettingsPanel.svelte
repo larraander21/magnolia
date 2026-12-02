@@ -3,7 +3,7 @@
   import { invoke } from '@tauri-apps/api/core';
   import { open } from '@tauri-apps/plugin-dialog';
   import { openModal } from './stores/modalStore.js';
-  import { isLinux } from './utils/platform.js';
+  import { isLinux, isMobile } from './utils/platform.js';
   
   export let settingsActive = false;
   
@@ -232,56 +232,58 @@
   {#if settingsActive}
     <div class="settings-panel">
       <div class="settings-content">
-        <div class="setting-item">
-          <div class="setting-label">
-            <span>External video player</span>
-          </div>
-          <div class="setting-control">
-            <div class="custom-dropdown">
-              <button 
-                class="dropdown-button" 
-                on:click={togglePlayerDropdown}
-                type="button"
-              >
-                <span>{playerOptions.find(o => o.value === externalPlayer)?.label}</span>
-                <i class="ri-arrow-down-s-line dropdown-icon" class:open={playerDropdownOpen}></i>
-              </button>
-              {#if playerDropdownOpen}
-                <div class="dropdown-menu">
-                  {#each playerOptions as option}
-                    <button
-                      class="dropdown-option"
-                      class:selected={option.value === externalPlayer}
-                      on:click|stopPropagation={() => selectPlayer(option.value)}
-                      type="button"
-                    >
-                      {option.label}
-                      {#if option.value === externalPlayer}
-                        <i class="ri-check-line"></i>
-                      {/if}
-                    </button>
-                  {/each}
-                </div>
-              {/if}
-            </div>
-          </div>
-        </div>
-
-        {#if externalPlayer === 'custom'}
+        {#if !isMobile}
           <div class="setting-item">
             <div class="setting-label">
-              <span>Custom player</span>
-              {#if customProgramName}
-                <span class="setting-hint">{customProgramName}</span>
-              {/if}
+              <span>External video player</span>
             </div>
             <div class="setting-control">
-              <button class="btn-standard" on:click={chooseCustomProgram} type="button">
-                <i class="ri-folder-open-line"></i>
-                {externalPlayerCustomPath ? 'Change' : 'Browse'}
-              </button>
+              <div class="custom-dropdown">
+                <button 
+                  class="dropdown-button" 
+                  on:click={togglePlayerDropdown}
+                  type="button"
+                >
+                  <span>{playerOptions.find(o => o.value === externalPlayer)?.label}</span>
+                  <i class="ri-arrow-down-s-line dropdown-icon" class:open={playerDropdownOpen}></i>
+                </button>
+                {#if playerDropdownOpen}
+                  <div class="dropdown-menu">
+                    {#each playerOptions as option}
+                      <button
+                        class="dropdown-option"
+                        class:selected={option.value === externalPlayer}
+                        on:click|stopPropagation={() => selectPlayer(option.value)}
+                        type="button"
+                      >
+                        {option.label}
+                        {#if option.value === externalPlayer}
+                          <i class="ri-check-line"></i>
+                        {/if}
+                      </button>
+                    {/each}
+                  </div>
+                {/if}
+              </div>
             </div>
           </div>
+
+          {#if externalPlayer === 'custom'}
+            <div class="setting-item">
+              <div class="setting-label">
+                <span>Custom player</span>
+                {#if customProgramName}
+                  <span class="setting-hint">{customProgramName}</span>
+                {/if}
+              </div>
+              <div class="setting-control">
+                <button class="btn-standard" on:click={chooseCustomProgram} type="button">
+                  <i class="ri-folder-open-line"></i>
+                  {externalPlayerCustomPath ? 'Change' : 'Browse'}
+                </button>
+              </div>
+            </div>
+          {/if}
         {/if}
 
         <div class="setting-item">
@@ -367,17 +369,19 @@
           </div>
         </div>
 
-        <div class="setting-item">
-          <div class="setting-label">
-            <span>{isLinux ? 'Notify about new versions on startup' : 'Check for updates on startup'}</span>
+        {#if !isMobile}
+          <div class="setting-item">
+            <div class="setting-label">
+              <span>{isLinux ? 'Notify about new versions on startup' : 'Check for updates on startup'}</span>
+            </div>
+            <div class="setting-control">
+              <label class="toggle-switch">
+                <input type="checkbox" bind:checked={checkForUpdates} />
+                <span class="toggle-slider"></span>
+              </label>
+            </div>
           </div>
-          <div class="setting-control">
-            <label class="toggle-switch">
-              <input type="checkbox" bind:checked={checkForUpdates} />
-              <span class="toggle-slider"></span>
-            </label>
-          </div>
-        </div>
+        {/if}
 
         <div class="setting-item">
           <div class="setting-label">

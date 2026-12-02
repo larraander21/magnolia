@@ -2,6 +2,7 @@
 
 .detail-overlay {
     position: fixed;
+    top: 0;
     left: 0;
     right: 0;
     bottom: 0;
@@ -13,11 +14,13 @@
 .detail-container {
     width: 100vw;
     height: 100vh;
+    height: 100dvh;
     background: linear-gradient(180deg, var(--backdrop-color) 0%, #0a0a0a 70%);
     overflow-y: auto;
     overflow-x: hidden;
+    -webkit-overflow-scrolling: touch;
     position: relative;
-    padding-top: var(--titlebar-height);
+    padding-top: var(--titlebar-total-height);
 }
 
 .detail-container::-webkit-scrollbar {
@@ -26,7 +29,7 @@
 
 .detail-container::-webkit-scrollbar-track {
     background: rgba(0, 0, 0, 0.3);
-    margin-top: var(--titlebar-height);
+    margin-top: var(--titlebar-total-height);
 }
 
 .detail-container::-webkit-scrollbar-thumb {
@@ -40,8 +43,8 @@
 
 .close-btn {
     position: fixed;
-    top: calc(var(--titlebar-height) + var(--spacing-lg));
-    left: var(--spacing-lg);
+    top: calc(var(--titlebar-total-height) + var(--spacing-lg));
+    left: calc(var(--spacing-lg) + var(--safe-left));
     z-index: 10001;
     width: 48px;
     height: 48px;
@@ -68,6 +71,7 @@
 .detail-skeleton {
     width: 100%;
     min-height: 100vh;
+    min-height: 100dvh;
     position: relative;
 }
 
@@ -1626,7 +1630,7 @@ button.heatmap-cell {
 .episode-modal-overlay {
     position: fixed;
     inset: 0;
-    top: 32px; /* Account for titlebar */
+    top: var(--titlebar-total-height); /* Account for titlebar + safe-area */
     background: rgba(0, 0, 0, 0.8);
     -webkit-backdrop-filter: blur(12px);
     backdrop-filter: blur(12px);
@@ -1634,7 +1638,7 @@ button.heatmap-cell {
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: var(--spacing-xl);
+    padding: var(--spacing-xl) calc(var(--spacing-xl) + var(--safe-right)) calc(var(--spacing-xl) + var(--safe-bottom)) calc(var(--spacing-xl) + var(--safe-left));
 }
 
 .episode-modal {
@@ -1644,8 +1648,10 @@ button.heatmap-cell {
     max-width: 860px;
     width: 100%;
     max-height: 90vh;
+    max-height: calc(100dvh - var(--titlebar-total-height) - 24px - var(--safe-bottom));
     overflow-x: hidden;
     overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
     display: flex;
     flex-direction: column;
     box-shadow:
@@ -1670,14 +1676,20 @@ button.heatmap-cell {
     position: relative;
     flex-shrink: 0;
     width: 100%;
+    min-height: 240px;
     aspect-ratio: 16 / 9;
-    max-height: 56vh;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: var(--spacing-2xl);
+    padding: var(--spacing-lg);
     background: #000;
     overflow: hidden;
 }
 
 .episode-hero.no-still {
-    aspect-ratio: 16 / 6;
+    aspect-ratio: auto;
+    min-height: 190px;
 }
 
 .episode-hero img {
@@ -1687,6 +1699,7 @@ button.heatmap-cell {
     height: 100%;
     object-fit: cover;
     display: block;
+    z-index: 0;
 }
 
 .episode-hero-placeholder {
@@ -1697,6 +1710,7 @@ button.heatmap-cell {
     justify-content: center;
     font-size: 56px;
     color: var(--text-tertiary);
+    z-index: 0;
     background: linear-gradient(
         135deg,
         color-mix(in srgb, var(--accent-color) 18%, #0d0d0d),
@@ -1709,6 +1723,7 @@ button.heatmap-cell {
     content: '';
     position: absolute;
     inset: 0;
+    z-index: 1;
     background: linear-gradient(
         to bottom,
         rgba(13, 13, 13, 0.55) 0%,
@@ -1721,13 +1736,11 @@ button.heatmap-cell {
 }
 
 .episode-hero-top {
-    position: absolute;
-    top: var(--spacing-lg);
-    left: var(--spacing-lg);
-    right: var(--spacing-lg);
+    position: relative;
     display: flex;
     justify-content: space-between;
     align-items: center;
+    gap: var(--spacing-sm);
     z-index: 2;
 }
 
@@ -1735,6 +1748,8 @@ button.heatmap-cell {
     display: flex;
     align-items: center;
     gap: var(--spacing-sm);
+    min-width: 0;
+    flex-wrap: wrap;
 }
 
 .episode-position {
@@ -1752,6 +1767,7 @@ button.heatmap-cell {
     font-weight: 600;
     color: var(--text-primary);
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
 }
 
 .episode-position-total {
@@ -1773,6 +1789,7 @@ button.heatmap-cell {
     align-items: center;
     justify-content: center;
     cursor: pointer;
+    flex-shrink: 0;
     transition:
         background 0.2s ease,
         border-color 0.2s ease,
@@ -1790,10 +1807,8 @@ button.heatmap-cell {
 }
 
 .episode-hero-info {
-    position: absolute;
-    left: var(--spacing-3xl);
-    right: var(--spacing-3xl);
-    bottom: var(--spacing-xl);
+    position: relative;
+    padding: 0 var(--spacing-lg) var(--spacing-xs);
     display: flex;
     flex-direction: column;
     gap: var(--spacing-sm);
@@ -1808,8 +1823,8 @@ button.heatmap-cell {
     color: #fff;
     text-shadow: 0 2px 16px rgba(0, 0, 0, 0.6);
     display: -webkit-box;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
     -webkit-box-orient: vertical;
     overflow: hidden;
 }
@@ -2375,4 +2390,295 @@ button.episode-list-item {
 .cancel-loading-btn:hover {
     background: rgba(255, 255, 255, 0.1);
     border-color: var(--accent-color);
+}
+
+/* Mobile / iPhone MediaDetail layout */
+html.mobile .keyboard-shortcuts {
+    display: none;
+}
+
+html.mobile .close-btn {
+    top: calc(var(--titlebar-total-height) + 10px);
+    left: calc(12px + var(--safe-left));
+    width: 40px;
+    height: 40px;
+    font-size: 20px;
+}
+
+html.mobile .detail-content {
+    padding: 14px calc(14px + var(--safe-right)) calc(36px + var(--safe-bottom)) calc(14px + var(--safe-left));
+}
+
+html.mobile .detail-header {
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 16px;
+    margin-top: 44px;
+    margin-bottom: 24px;
+}
+
+html.mobile .detail-poster,
+html.mobile .detail-poster.poster-large,
+html.mobile .skeleton-poster {
+    width: 170px;
+    height: 255px;
+    border-radius: var(--border-radius-lg);
+}
+
+html.mobile .detail-info-wrapper,
+html.mobile .skeleton-info-wrapper {
+    max-width: 100%;
+    width: 100%;
+    height: auto;
+    padding: 18px 16px;
+    border-radius: var(--border-radius-lg);
+}
+
+html.mobile .detail-info {
+    gap: 12px;
+}
+
+html.mobile .detail-title,
+html.mobile .detail-title.detail-title-large {
+    font-size: 1.75rem;
+    line-height: 1.15;
+    word-break: break-word;
+}
+
+html.mobile .detail-tagline,
+html.mobile .detail-tagline.detail-tagline-large {
+    font-size: 14px;
+}
+
+html.mobile .detail-meta {
+    gap: 8px;
+    font-size: 13px;
+    margin-bottom: 0;
+}
+
+html.mobile .genre-tag,
+html.mobile .genre-tag.genre-tag-large {
+    font-size: 12px;
+    padding: 6px 12px;
+}
+
+html.mobile .detail-overview,
+html.mobile .detail-overview.detail-overview-large {
+    font-size: 14px;
+    line-height: 1.55;
+    -webkit-line-clamp: 5;
+    line-clamp: 5;
+    max-width: 100%;
+}
+
+html.mobile .detail-actions {
+    flex-wrap: wrap;
+    width: 100%;
+    gap: 10px;
+    margin-top: 8px;
+    margin-bottom: 0;
+}
+
+html.mobile .detail-actions .btn-standard,
+html.mobile .detail-actions .btn-standard.btn-large,
+html.mobile .detail-actions .play-btn-with-resume {
+    height: 46px;
+    padding: 10px 18px;
+    font-size: 15px;
+    flex: 1 1 auto;
+}
+
+html.mobile .detail-actions .btn-icon-only {
+    flex: 0 0 46px;
+    width: 46px;
+    padding: 0;
+}
+
+html.mobile .detail-actions .play-btn-main {
+    font-size: 15px;
+}
+
+html.mobile .detail-tabs {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    flex-wrap: nowrap;
+    margin-bottom: 20px;
+    padding: 6px;
+    gap: 6px;
+}
+
+html.mobile .detail-tabs::-webkit-scrollbar {
+    display: none;
+}
+
+html.mobile .tab-btn {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    padding: 10px 16px;
+    font-size: 14px;
+}
+
+html.mobile .seasons-header {
+    gap: 10px;
+    margin-bottom: 14px;
+}
+
+html.mobile .episode-search {
+    max-width: none;
+    min-width: 0;
+    margin-left: 0;
+}
+
+html.mobile .episode-search input {
+    font-size: 16px;
+}
+
+html.mobile .episode-list-item {
+    padding: 12px;
+    gap: 12px;
+}
+
+html.mobile .episode-still {
+    width: 118px;
+}
+
+html.mobile .episode-modal-overlay {
+    padding: 12px calc(12px + var(--safe-right)) calc(12px + var(--safe-bottom)) calc(12px + var(--safe-left));
+}
+
+html.mobile .episode-hero {
+    aspect-ratio: auto;
+    min-height: 210px;
+    padding: 12px;
+    gap: 28px;
+}
+
+html.mobile .episode-round-btn {
+    width: 34px;
+    height: 34px;
+    font-size: 18px;
+}
+
+html.mobile .episode-position {
+    height: 34px;
+    padding: 0 10px;
+    font-size: 12px;
+}
+
+html.mobile .episode-hero-info {
+    padding: 0 4px 2px;
+}
+
+html.mobile .episode-hero-info h3 {
+    font-size: 20px;
+}
+
+html.mobile .episode-modal-body {
+    padding: 16px;
+    gap: 14px;
+}
+
+html.mobile .episode-modal-actions .btn-standard {
+    flex: 1 1 auto;
+    height: 46px;
+    padding: 0 16px;
+    font-size: 14px;
+}
+
+html.mobile .episode-modal-overview {
+    font-size: 14px;
+    line-height: 1.6;
+}
+
+@media (max-width: 768px) {
+    .keyboard-shortcuts {
+        display: none;
+    }
+
+    .detail-content {
+        padding: 14px calc(14px + var(--safe-right)) calc(36px + var(--safe-bottom)) calc(14px + var(--safe-left));
+    }
+
+    .detail-header {
+        flex-direction: column;
+        align-items: center;
+        justify-content: flex-start;
+        gap: 16px;
+        margin-top: 44px;
+        margin-bottom: 24px;
+    }
+
+    .detail-poster,
+    .detail-poster.poster-large,
+    .skeleton-poster {
+        width: 170px;
+        height: 255px;
+        border-radius: var(--border-radius-lg);
+    }
+
+    .detail-info-wrapper,
+    .skeleton-info-wrapper {
+        max-width: 100%;
+        width: 100%;
+        height: auto;
+        padding: 18px 16px;
+    }
+
+    .detail-title,
+    .detail-title.detail-title-large {
+        font-size: 1.75rem;
+    }
+
+    .detail-actions {
+        flex-wrap: wrap;
+        width: 100%;
+        gap: 10px;
+    }
+
+    .detail-actions .btn-standard,
+    .detail-actions .btn-standard.btn-large,
+    .detail-actions .play-btn-with-resume {
+        height: 46px;
+        padding: 10px 18px;
+        font-size: 15px;
+        flex: 1 1 auto;
+    }
+
+    .detail-tabs {
+        overflow-x: auto;
+        scrollbar-width: none;
+        flex-wrap: nowrap;
+    }
+
+    .detail-tabs::-webkit-scrollbar {
+        display: none;
+    }
+
+    .tab-btn {
+        flex: 0 0 auto;
+        white-space: nowrap;
+        padding: 10px 16px;
+        font-size: 14px;
+    }
+
+    .episode-hero {
+        aspect-ratio: auto;
+        min-height: 210px;
+        padding: 12px;
+        gap: 28px;
+    }
+
+    .episode-hero-info {
+        padding: 0 4px 2px;
+    }
+
+    .episode-hero-info h3 {
+        font-size: 20px;
+    }
+
+    .episode-modal-body {
+        padding: 16px;
+    }
 }

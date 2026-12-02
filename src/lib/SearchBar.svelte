@@ -2,7 +2,7 @@
   import { searchMulti, getImageUrl } from './tmdb.js';
   import { onMount } from 'svelte';
   import { getRatingColor } from './utils/colorUtils.js';
-  import { isMacOS as isMac } from './utils/platform.js';
+  import { isMacOS as isMac, isMobile } from './utils/platform.js';
 
   export let searchActive = false;
   let searchQuery = '';
@@ -115,6 +115,8 @@
   }
 
   function handleMouseDown(e) {
+    // On mobile/iOS, calling preventDefault() on mousedown blocks the soft keyboard.
+    if (isMobile) return;
     // Prevent the browser from scrolling the page to the input when clicked
     // (especially important for sticky/floating header layouts)
     e.preventDefault();
@@ -187,6 +189,8 @@
     recentSearches = recentSearches.slice(0, 5);
     localStorage.setItem('recentSearches', JSON.stringify(recentSearches));
 
+    try { searchInput?.blur(); } catch (err) { /* ignore */ }
+
     // window opens detail; to avoid layout shift when selecting via keyboard
     // delay hiding the results until navigation works in the parent. This avoids
     // the 'floating' results bar and content jump when openMediaDetail triggers.
@@ -199,6 +203,16 @@
       showRecent = false;
       selectedIndex = -1;
     }));
+  }
+
+  function clearSearch() {
+    clearTimeout(searchTimeout);
+    searchQuery = '';
+    searchResults = [];
+    selectedIndex = -1;
+    showRecent = false;
+    searchActive = false;
+    try { searchInput?.blur(); } catch (err) { /* ignore */ }
   }
 
   function clearRecentSearches() {
@@ -214,6 +228,10 @@
   <div class="search-container">
     <input 
       type="text" 
+      inputmode="search"
+      enterkeyhint="search"
+      autocomplete="off"
+      autocorrect="off"
       placeholder="Search..." 
       bind:value={searchQuery}
       bind:this={searchInput}
@@ -223,7 +241,16 @@
       on:mousedown={handleMouseDown}
       class="search-input"
     />
-    {#if !searchActive && searchQuery.length === 0}
+    {#if searchQuery.length > 0 || (isMobile && searchActive)}
+      <button
+        type="button"
+        class="search-clear-btn"
+        on:click|stopPropagation={clearSearch}
+        aria-label="Clear search"
+      >
+        <i class="ri-close-line"></i>
+      </button>
+    {:else if !isMobile && !searchActive && searchQuery.length === 0}
       <div class="search-shortcut">
         {#if isMac}
           <kbd style="font-size-adjust: 0.8; " >⌘</kbd><kbd>K</kbd>

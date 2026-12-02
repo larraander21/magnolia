@@ -2,7 +2,7 @@ use log::warn;
 use std::ffi::c_void;
 use std::os::raw::{c_char, c_int};
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios"))]
 pub(super) fn ensure_numeric_locale_for_mpv() {
     // libmpv requires LC_NUMERIC to be "C" for mpv_create().
     unsafe {
@@ -257,7 +257,7 @@ pub(crate) struct SoiaUtils {
     _private: [u8; 0],
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 #[link(name = "soia_utils")]
 unsafe extern "C" {
     /// Create a SoiaUtils instance that embeds mpv into `window`.
@@ -344,4 +344,48 @@ pub(crate) unsafe fn soia_utils_destroy(_utils: *mut SoiaUtils) {
 #[cfg(target_os = "macos")]
 pub(crate) unsafe fn soia_sync_layer_geometry(ns_view: *mut c_void, _utils: usize) {
     magnolia_vk_sync(ns_view);
+}
+
+// iOS: real libmpv from MPVKit renders directly into a CAMetalLayer passed via `wid`
+// (see native/ios_mpv.m). `magnolia_ios_mpv_attach` runs before `mpv_initialize` in
+// handle.rs; `soia_utils_*` hooks manage lifecycle cleanup and resize sync.
+#[cfg(target_os = "ios")]
+unsafe extern "C" {
+    pub(crate) fn magnolia_ios_mpv_attach(ui_view: *mut c_void) -> *mut c_void;
+    pub(crate) fn magnolia_ios_mpv_set_ctx(mpv_ctx: *mut c_void);
+    pub(crate) fn magnolia_ios_mpv_sync(ui_view: *mut c_void);
+    pub(crate) fn magnolia_ios_mpv_detach();
+    pub(crate) fn magnolia_ios_set_idle_timer_disabled(disabled: c_int);
+    pub(crate) fn magnolia_ios_open_url(url: *const c_char);
+}
+
+#[cfg(target_os = "ios")]
+pub(crate) unsafe fn soia_utils_create(
+    mpv_ctx: *mut c_void,
+    _window: *const c_void,
+    _display: *const c_void,
+    _mode: i32,
+    _auth_payload: *const c_char,
+    _auth_signature_hex: *const c_char,
+) -> *mut SoiaUtils {
+    magnolia_ios_mpv_set_ctx(mpv_ctx);
+    std::ptr::NonNull::<SoiaUtils>::dangling().as_ptr()
+}
+
+#[cfg(target_os = "ios")]
+pub(crate) unsafe fn soia_utils_render_target_resize(_utils: *mut SoiaUtils, _width: u32, _height: u32) {
+    magnolia_ios_mpv_sync(std::ptr::null_mut());
+}
+
+#[cfg(target_os = "ios")]
+pub(crate) unsafe fn soia_utils_render_context_update(_utils: *mut SoiaUtils) {}
+
+#[cfg(target_os = "ios")]
+pub(crate) unsafe fn soia_utils_uses_render_context(_utils: *mut SoiaUtils) -> i32 {
+    0
+}
+
+#[cfg(target_os = "ios")]
+pub(crate) unsafe fn soia_utils_destroy(_utils: *mut SoiaUtils) {
+    magnolia_ios_mpv_detach();
 }

@@ -10,7 +10,7 @@
   import { watchProgressStore } from "./stores/watchProgressStore.js";
 import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTVExternalIds } from "./tmdb.js";
   import { randomSubtitlePreviewBackground } from "./subtitlePreviewBackgrounds.js";
-  import { isWindows, isMacOS, isLinux } from "./utils/platform.js";
+  import { isWindows, isMacOS, isLinux, isMobile } from "./utils/platform.js";
 
   import { createEventDispatcher } from "svelte";
   import { fade, fly } from "svelte/transition";
@@ -1092,15 +1092,33 @@ let currentSkipSection = null;
     showSubtitleMenu = false;
     showChaptersMenu = false;
     showPlayerMenu = false;
+    showAudioSubmenu = false;
+    showSubtitleSubmenu = false;
+    showSubtitleSettings = false;
+    showStatsSubmenu = false;
+    showScalingSubmenu = false;
     showEpisodesPanel = false;
+  }
+
+  function getClientX(event) {
+    if (event.touches && event.touches.length > 0) {
+      return event.touches[0].clientX;
+    }
+    if (event.changedTouches && event.changedTouches.length > 0) {
+      return event.changedTouches[0].clientX;
+    }
+    return event.clientX;
   }
 
   function handleProgressHover(event) {
     if (!progressBar || !isFinite(duration)) return;
+    const clientX = getClientX(event);
+    if (!isFinite(clientX)) return;
     const rect = progressBar.getBoundingClientRect();
-    const ratio = Math.min(Math.max((event.clientX - rect.left) / rect.width, 0), 1);
+    if (!rect.width) return;
+    const ratio = Math.min(Math.max((clientX - rect.left) / rect.width, 0), 1);
     hoverTime = ratio * duration;
-    hoverX = event.clientX - rect.left;
+    hoverX = Math.min(Math.max(clientX - rect.left, 0), rect.width);
     if (isSeeking) {
       seekPreviewTime = hoverTime;
     }
@@ -1136,6 +1154,41 @@ let currentSkipSection = null;
     setTimeout(() => {
       justSeeked = false;
     }, 500);
+  }
+
+  function handleProgressTouchStart(event) {
+    if (!progressBar || !isFinite(duration) || duration <= 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    clearTimeout(controlsTimeout);
+    isSeeking = true;
+    handleProgressHover(event);
+  }
+
+  function handleProgressTouchMove(event) {
+    if (!isSeeking) return;
+    event.preventDefault();
+    event.stopPropagation();
+    handleProgressHover(event);
+  }
+
+  function handleProgressTouchEnd(event) {
+    if (!isSeeking) return;
+    event.stopPropagation();
+    handleProgressHover(event);
+    isSeeking = false;
+    const targetTime = hoverTime !== null ? hoverTime : seekPreviewTime;
+    if (isFinite(targetTime) && isFinite(duration) && duration > 0) {
+      const newTime = Math.min(Math.max(targetTime, 0), duration);
+      currentTime = newTime;
+      invoke("seek_video", { seconds: newTime }).catch(e => console.error("seek_video failed:", e));
+    }
+    hoverTime = null;
+    justSeeked = true;
+    setTimeout(() => {
+      justSeeked = false;
+    }, 500);
+    if (isMobile) scheduleControlsHide();
   }
 
   // Convert mpv's seekable ranges (seconds) into clamped, merged percent
@@ -1492,8 +1545,13 @@ let currentSkipSection = null;
   }
 
   async function syncFullscreenState() {
-    const appWindow = getCurrentWindow();
-    fullscreen = await appWindow.isFullscreen();
+    if (isMobile) return;
+    try {
+      const appWindow = getCurrentWindow();
+      fullscreen = await appWindow.isFullscreen();
+    } catch {
+      // ignore on platforms without desktop fullscreen API
+    }
   }
 
   function close() {
@@ -1502,19 +1560,78 @@ let currentSkipSection = null;
 
   // formatTime moved to src/lib/utils/timeUtils.js
 
+  function hasAnyMenuOpen() {
+    return (
+      showPlayerMenu ||
+      showChaptersMenu ||
+      showAudioSubmenu ||
+      showSubtitleSubmenu ||
+      showSubtitleSettings ||
+      showStatsSubmenu ||
+      showScalingSubmenu ||
+      showEpisodesPanel
+    );
+  }
+
+  function scheduleControlsHide() {
+    clearTimeout(controlsTimeout);
+    const delay = isMobile ? 3500 : CONTROLS_HIDE_TIMEOUT;
+    controlsTimeout = setTimeout(() => {
+      // Don't hide controls if any menu is open
+      if (playing && !isSeeking && !hasAnyMenuOpen()) {
+        showControls = false;
+        window.dispatchEvent(new CustomEvent("videoControlsVisibility", { detail: { visible: false } }));
+      }
+    }, delay);
+  }
+
   function handleMouseMove() {
+    // Ignore synthetic mousemove fired after touch events on iOS/mobile
+    if (isMobile) return;
     if (!showControls) {
       showControls = true;
       window.dispatchEvent(new CustomEvent("videoControlsVisibility", { detail: { visible: true } }));
     }
-    clearTimeout(controlsTimeout);
-    controlsTimeout = setTimeout(() => {
-      // Don't hide controls if any menu is open
-      if (playing && !isSeeking && !showPlayerMenu && !showChaptersMenu && !showAudioSubmenu && !showSubtitleSubmenu && !showStatsSubmenu && !showScalingSubmenu) {
-        showControls = false;
-        window.dispatchEvent(new CustomEvent("videoControlsVisibility", { detail: { visible: false } }));
-      }
-    }, CONTROLS_HIDE_TIMEOUT);
+    scheduleControlsHide();
+  }
+
+  function handleVideoSurfaceClick() {
+    if (!isMobile) {
+      togglePlay();
+      return;
+    }
+    if (hasAnyMenuOpen()) {
+      closeAllMenus();
+      scheduleControlsHide();
+      return;
+    }
+    showControls = !showControls;
+    window.dispatchEvent(new CustomEvent("videoControlsVisibility", { detail: { visible: showControls } }));
+    if (showControls) {
+      scheduleControlsHide();
+    } else {
+      clearTimeout(controlsTimeout);
+    }
+  }
+
+  function seekRelative(delta) {
+    if (!isFinite(currentTime)) return;
+    const maxTime = isFinite(duration) && duration > 0 ? duration : currentTime + Math.max(0, delta);
+    const newTime = Math.min(Math.max(0, currentTime + delta), maxTime);
+    currentTime = newTime;
+    invoke("seek_video", { seconds: newTime }).catch(e => console.error("seek_video failed:", e));
+    showShortcutIndicator(
+      delta < 0 ? "seek-backward" : "seek-forward",
+      `${delta > 0 ? "+" : ""}${delta}s`,
+      delta < 0 ? "ri-rewind-fill" : "ri-speed-fill",
+      delta
+    );
+    if (isMobile) scheduleControlsHide();
+  }
+
+  async function handleMobilePlayToggle() {
+    await togglePlay();
+    if (isMobile) scheduleControlsHide();
   }
 
 
@@ -2610,8 +2727,10 @@ let currentSkipSection = null;
     scalingMode = await invoke('video_scaling_mode').catch(() => null);
     
     // Sync fullscreen state when the native window changes (e.g. macOS green traffic light)
-    const appWindow = getCurrentWindow();
-    mpvUnlisteners.push(await appWindow.listen("tauri://resize", syncFullscreenState));
+    if (!isMobile) {
+      const appWindow = getCurrentWindow();
+      mpvUnlisteners.push(await appWindow.listen("tauri://resize", syncFullscreenState));
+    }
     window.addEventListener("mousemove", handleDrag);
     window.addEventListener("mouseup", stopDrag);
     window.addEventListener("keydown", handleKeyPress);
@@ -2693,6 +2812,7 @@ let currentSkipSection = null;
       playing = true;
       loadingPhase = "ready";
       rawSeekableRanges = []; // stale ranges from the previous file
+      if (isMobile) scheduleControlsHide();
       setTimeout(async () => {
         await applyAllSubtitleSettingsToMpv();
         await loadTrackPreferences();
@@ -2801,8 +2921,37 @@ let currentSkipSection = null;
   <div
     bind:this={mpvContainer}
     class="mpv-container"
-    on:click={togglePlay}
+    on:click={handleVideoSurfaceClick}
   ></div>
+
+  {#if isMobile && !loading}
+    <div class="center-touch-controls" class:visible={showControls}>
+      <button
+        type="button"
+        class="center-ctrl-btn seek-btn"
+        on:click|stopPropagation={() => seekRelative(-10)}
+        aria-label="Rewind 10 seconds"
+      >
+        <i class="ri-replay-10-line"></i>
+      </button>
+      <button
+        type="button"
+        class="center-ctrl-btn play-pause-btn"
+        on:click|stopPropagation={handleMobilePlayToggle}
+        aria-label={playing ? "Pause" : "Play"}
+      >
+        <i class={playing ? "ri-pause-fill" : "ri-play-fill"}></i>
+      </button>
+      <button
+        type="button"
+        class="center-ctrl-btn seek-btn"
+        on:click|stopPropagation={() => seekRelative(10)}
+        aria-label="Forward 10 seconds"
+      >
+        <i class="ri-forward-10-line"></i>
+      </button>
+    </div>
+  {/if}
 
   {#if pipMode && showControls}
     <!-- svelte-ignore a11y-no-static-element-interactions -->
@@ -2844,7 +2993,7 @@ let currentSkipSection = null;
   {/if}
 
   <div class="player-header" class:visible={showControls}>
-    <button class="back-btn" on:click={close}>
+    <button class="back-btn" on:click={close} aria-label="Back">
       <i class="ri-arrow-left-line"></i>
     </button>
     <div class="player-title">
@@ -2879,9 +3028,11 @@ let currentSkipSection = null;
   {#if showSkipPrompts && chapters && chapters.length > 0 && currentSkipSection && (skipTimerActive || showControls)}
     <button class="skip-button" on:click={skipSection}>
       <span class="skip-text">Skip {currentSkipSection.title}</span>
-      <kbd class="skip-kbd">
-        <i class="ri-corner-down-left-line"></i>
-      </kbd>
+      {#if !isMobile}
+        <kbd class="skip-kbd">
+          <i class="ri-corner-down-left-line"></i>
+        </kbd>
+      {/if}
       {#if skipTimerActive}
         {#key skipAnimationKey}
           <div class="skip-timer">
@@ -2903,9 +3054,11 @@ let currentSkipSection = null;
   {#if chapters && chapters.length > 0 && showNextEpisodeButton && seasonNum !== null && episodeNum !== null && hasNextEpisode}
     <button class="skip-button next-episode" on:click={goToNextEpisode}>
       <span class="skip-text">Next Episode</span>
-      <kbd class="skip-kbd">
-        <i class="ri-corner-down-left-line"></i>
-      </kbd>
+      {#if !isMobile}
+        <kbd class="skip-kbd">
+          <i class="ri-corner-down-left-line"></i>
+        </kbd>
+      {/if}
     </button>
   {/if}
 
@@ -2918,6 +3071,10 @@ let currentSkipSection = null;
       on:mousedown={startDrag}
       on:mousemove={handleProgressHover}
       on:mouseleave={handleProgressLeave}
+      on:touchstart|nonpassive={handleProgressTouchStart}
+      on:touchmove|nonpassive={handleProgressTouchMove}
+      on:touchend={handleProgressTouchEnd}
+      on:touchcancel={handleProgressTouchEnd}
     >
       <div class="seek-track">
         {#each seekSegments as seg, i (i)}
@@ -2945,7 +3102,7 @@ let currentSkipSection = null;
       <div class="progress-handle" style="left: {playPercent}%"></div>
 
       <!-- Hover preview tooltip -->
-      {#if hoverTime !== null && !isSeeking}
+      {#if hoverTime !== null && !isSeeking && !isMobile}
         {@const hoverChapter = chapters
           .filter((ch) => ch.start_time <= hoverTime)
           .sort((a, b) => b.start_time - a.start_time)[0]}
@@ -2981,7 +3138,7 @@ let currentSkipSection = null;
     </div>
 
     <div class="control-buttons">
-      <button on:click={togglePlay} class="play-btn">
+      <button on:click={handleMobilePlayToggle} class="play-btn" aria-label={playing ? "Pause" : "Play"}>
         <i class={playing ? "ri-pause-fill" : "ri-play-fill"}></i>
       </button>
 
@@ -2991,45 +3148,48 @@ let currentSkipSection = null;
 
       <div class="spacer"></div>
 
-      <div class="volume-control">
-        <button on:click={toggleMute} class="volume-btn control-btn">
-          {#if muted || volume === 0}
-            <i class="ri-volume-mute-fill"></i>
-          {:else if volume < 0.5}
-            <i class="ri-volume-down-fill"></i>
-          {:else}
-            <i class="ri-volume-up-fill"></i>
-          {/if}
-        </button>
-        <div class="volume-slider-wrapper">
-          <div class="volume-slider-track">
-            <div
-              class="volume-slider-fill"
-              style="height: {volume * 100}%"
-            ></div>
-            <div
-              class="volume-slider-thumb"
-              style="bottom: {volume * 100}%"
-            ></div>
+      {#if !isMobile}
+        <div class="volume-control">
+          <button on:click={toggleMute} class="volume-btn control-btn" aria-label={muted ? "Unmute" : "Mute"}>
+            {#if muted || volume === 0}
+              <i class="ri-volume-mute-fill"></i>
+            {:else if volume < 0.5}
+              <i class="ri-volume-down-fill"></i>
+            {:else}
+              <i class="ri-volume-up-fill"></i>
+            {/if}
+          </button>
+          <div class="volume-slider-wrapper">
+            <div class="volume-slider-track">
+              <div
+                class="volume-slider-fill"
+                style="height: {volume * 100}%"
+              ></div>
+              <div
+                class="volume-slider-thumb"
+                style="bottom: {volume * 100}%"
+              ></div>
+            </div>
+            <input
+              type="range"
+              min="0"
+              max="1"
+              step="0.01"
+              value={volume}
+              on:input={changeVolume}
+              orient="vertical"
+              class="volume-slider-input"
+            />
           </div>
-          <input
-            type="range"
-            min="0"
-            max="1"
-            step="0.01"
-            value={volume}
-            on:input={changeVolume}
-            orient="vertical"
-            class="volume-slider-input"
-          />
         </div>
-      </div>
+      {/if}
 
       {#if metadata && metadata.seasons && metadata.seasons.length > 0}
         <button
           class="episodes-btn control-btn"
           on:click|stopPropagation={toggleEpisodesPanel}
           title="Episodes"
+          aria-label="Episodes"
         >
           <i class="ri-film-line"></i>
         </button>
@@ -3047,6 +3207,7 @@ let currentSkipSection = null;
               }
             }}
             class="chapters-btn control-btn"
+            aria-label="Chapters"
           >
             <i class="ri-list-check"></i>
           </button>
@@ -3074,6 +3235,7 @@ let currentSkipSection = null;
         <button
           on:click={togglePlayerMenu}
           class="menu-btn control-btn"
+          aria-label="Player settings"
         >
           <i class="ri-settings-3-line"></i>
         </button>
@@ -3164,14 +3326,16 @@ let currentSkipSection = null;
             {/if}
 
             <!-- Actions -->
-            <button
-              class="player-track-option menu-item"
-              on:click={openInExternalPlayer}
-            >
-              <span class="player-track-info">
-                <i class="ri-external-link-line"></i> Open in external player
-              </span>
-            </button>
+            {#if !isMobile}
+              <button
+                class="player-track-option menu-item"
+                on:click={openInExternalPlayer}
+              >
+                <span class="player-track-info">
+                  <i class="ri-external-link-line"></i> Open in external player
+                </span>
+              </button>
+            {/if}
 
             {#if streamIsTorrent || isLinux}
               <button
@@ -3190,13 +3354,13 @@ let currentSkipSection = null;
         <!-- Statistics Submenu (floating) -->
         {#if showStatsSubmenu}
           <div class="submenu stats-submenu" style="left: {statsSubmenuX}px; top: {statsSubmenuY}px;" bind:this={statsSubmenuElement} out:fly={submenuOut}>
-            {#if pipMode}
+            {#if pipMode || isMobile}
               <button class="submenu-back" on:click|stopPropagation={() => (showStatsSubmenu = false)}>
                 <i class="ri-arrow-left-s-line"></i> Statistics
               </button>
             {/if}
             <StreamStats
-              compact={pipMode}
+              compact={pipMode || isMobile}
               samples={statSamples}
               stats={streamStats}
               renderer={isLinux ? rendererInfo : null}
@@ -3231,7 +3395,7 @@ let currentSkipSection = null;
         <!-- Audio Submenu (floating) -->
         {#if showAudioSubmenu && videoMetadata?.audio_tracks}
           <div class="submenu" style="left: {audioSubmenuX}px; top: {audioSubmenuY}px;" bind:this={audioSubmenuElement} out:fly={submenuOut}>
-            {#if pipMode}
+            {#if pipMode || isMobile}
               <button class="submenu-back" on:click|stopPropagation={() => (showAudioSubmenu = false)}>
                 <i class="ri-arrow-left-s-line"></i> Audio Track
               </button>
@@ -3274,7 +3438,7 @@ let currentSkipSection = null;
         <!-- Subtitle Submenu (floating) -->
         {#if showSubtitleSubmenu}
           <div class="submenu" style="left: {subtitleSubmenuX}px; top: {subtitleSubmenuY}px;" bind:this={subtitleSubmenuElement} out:fly={submenuOut}>
-            {#if pipMode}
+            {#if pipMode || isMobile}
               <button class="submenu-back" on:click|stopPropagation={() => (showSubtitleSubmenu = false)}>
                 <i class="ri-arrow-left-s-line"></i> Subtitles
               </button>
@@ -3415,7 +3579,7 @@ let currentSkipSection = null;
         <!-- Subtitle Settings Submenu -->
         {#if showSubtitleSettings}
           <div class="submenu settings-submenu" style="left: {subtitleSettingsX}px; top: {subtitleSettingsY}px;" bind:this={subtitleSettingsElement} out:fly={submenuOut}>
-            {#if pipMode}
+            {#if pipMode || isMobile}
               <button class="submenu-back" on:click|stopPropagation={() => (showSubtitleSettings = false)}>
                 <i class="ri-arrow-left-s-line"></i> Customize
               </button>
@@ -3606,30 +3770,32 @@ let currentSkipSection = null;
         {/if}
       </div>
 
-      {#if pipMode}
+      {#if !isMobile}
+        {#if pipMode}
+          <button
+            on:click={togglePipAlwaysOnTop}
+            class="control-btn pip-pin-btn"
+            class:active={pipAlwaysOnTop}
+            title={pipAlwaysOnTop ? "Unpin from top (T)" : "Pin on top (T)"}
+          >
+            <i class={pipAlwaysOnTop ? "ri-pushpin-fill" : "ri-pushpin-line"}></i>
+          </button>
+        {/if}
+
         <button
-          on:click={togglePipAlwaysOnTop}
-          class="control-btn pip-pin-btn"
-          class:active={pipAlwaysOnTop}
-          title={pipAlwaysOnTop ? "Unpin from top (T)" : "Pin on top (T)"}
+          on:click={togglePip}
+          class="pip-toggle-btn control-btn"
+          class:active={pipMode}
+          title={pipMode ? "Exit mini player (P)" : "Mini player (P)"}
         >
-          <i class={pipAlwaysOnTop ? "ri-pushpin-fill" : "ri-pushpin-line"}></i>
+          <i class={pipMode ? "ri-picture-in-picture-exit-line" : "ri-picture-in-picture-line"}></i>
+        </button>
+
+        <button on:click={toggleFullscreen} class="fullscreen-btn control-btn" aria-label={fullscreen ? "Exit fullscreen" : "Fullscreen"}>
+          <i class={fullscreen ? "ri-fullscreen-exit-line" : "ri-fullscreen-line"}
+          ></i>
         </button>
       {/if}
-
-      <button
-        on:click={togglePip}
-        class="pip-toggle-btn control-btn"
-        class:active={pipMode}
-        title={pipMode ? "Exit mini player (P)" : "Mini player (P)"}
-      >
-        <i class={pipMode ? "ri-picture-in-picture-exit-line" : "ri-picture-in-picture-line"}></i>
-      </button>
-
-      <button on:click={toggleFullscreen} class="fullscreen-btn control-btn">
-        <i class={fullscreen ? "ri-fullscreen-exit-line" : "ri-fullscreen-line"}
-        ></i>
-      </button>
     </div>
   </div>
 

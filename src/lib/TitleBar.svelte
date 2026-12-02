@@ -2,19 +2,30 @@
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import SearchBar from "./SearchBar.svelte";
   import SettingsPanel from "./SettingsPanel.svelte";
-  import { isMacOS } from "./utils/platform.js";
+  import { isMacOS, isMobile } from "./utils/platform.js";
 
   export let searchActive = false;
   export let settingsActive = false;
   export let accentColor = null;
   export let immersive = false;
-  const appWindow = getCurrentWindow();
+  const appWindow = isMobile ? null : getCurrentWindow();
+
+  $: if (isMobile && searchActive && settingsActive) {
+    settingsActive = false;
+  }
+
+  function goHome() {
+    searchActive = false;
+    settingsActive = false;
+    window.dispatchEvent(new CustomEvent("goHome"));
+  }
 
   async function minimizeWindow() {
-    await appWindow.minimize();
+    await appWindow?.minimize();
   }
 
   async function maximizeWindow() {
+    if (!appWindow) return;
     if (isMacOS) {
       // On macOS, use fullscreen instead of maximize
       const isFullscreen = await appWindow.isFullscreen();
@@ -25,7 +36,7 @@
   }
 
   async function closeWindow() {
-    await appWindow.close();
+    await appWindow?.close();
   }
 
   function hexToRgb(hex) {
@@ -41,12 +52,30 @@
 <div
   class="titlebar"
   class:immersive-mode={immersive}
-  data-tauri-drag-region
+  class:mobile-titlebar={isMobile}
+  data-tauri-drag-region={!isMobile ? "" : undefined}
   style={accentColor
     ? `--dynamic-accent: ${accentColor}; background: linear-gradient(135deg, rgba(${hexToRgb(accentColor)}, 0.35), rgba(10, 10, 10, 0.95));`
     : ""}
 >
-  {#if isMacOS}
+  {#if isMobile}
+    <button
+      type="button"
+      class="logo-btn"
+      on:click={goHome}
+      aria-label="Home"
+    >
+      <span class="logo"></span>
+    </button>
+    {#if !immersive}
+      <div class="titlebar-mobile-search">
+        <SearchBar bind:searchActive />
+      </div>
+      <div class="titlebar-mobile-right">
+        <SettingsPanel bind:settingsActive />
+      </div>
+    {/if}
+  {:else if isMacOS}
     <div class="titlebar-center">
       {#if !immersive}
         <SearchBar bind:searchActive />
@@ -56,11 +85,15 @@
       {#if !immersive}
         <SettingsPanel bind:settingsActive />
       {/if}
-      <div class="logo"></div>
+      <button type="button" class="logo-btn" on:click={goHome} aria-label="Home">
+        <span class="logo"></span>
+      </button>
     </div>
   {:else}
     <div class="titlebar-left">
-      <div class="logo"></div>
+      <button type="button" class="logo-btn" on:click={goHome} aria-label="Home">
+        <span class="logo"></span>
+      </button>
       {#if !immersive}
         <SearchBar bind:searchActive />
       {/if}

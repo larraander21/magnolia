@@ -7,6 +7,7 @@
     left: 0;
     width: 100vw;
     height: 100vh;
+    height: 100dvh;
     background: transparent;
     overflow: hidden;
     cursor: default;
@@ -25,6 +26,7 @@
     border-radius: 0;
     width: 100vw;
     height: 100vh;
+    height: 100dvh;
     z-index: 10002;
 }
 
@@ -2184,24 +2186,24 @@
    On macOS (-webkit-backdrop-filter capable), the system compositor blurs
    through to the native Metal layer, so we keep the normal rules there.      */
 
-html:not(.macos) .episodes-island {
+html:not(.macos):not(.ios) .episodes-island {
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
     background: color-mix(in srgb, var(--bg-primary) 97%, transparent);
 }
 
-html:not(.macos) .episodes-island-backdrop {
+html:not(.macos):not(.ios) .episodes-island-backdrop {
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
 }
 
-html:not(.macos) .player-header .back-btn {
+html:not(.macos):not(.ios) .player-header .back-btn {
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
     background: rgba(0, 0, 0, 0.75);
 }
 
-html:not(.macos) .player-track-dropdown {
+html:not(.macos):not(.ios) .player-track-dropdown {
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
 }
@@ -2913,5 +2915,244 @@ html:not(.macos) .player-track-dropdown {
     font-size: 10px;
     color: var(--text-tertiary);
     font-variant-numeric: tabular-nums;
+}
+
+/* ─── Mobile / iPhone video player controls & compact submenus ─────────── */
+
+.center-touch-controls {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 28px;
+    z-index: 22;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.center-touch-controls.visible {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+.center-ctrl-btn {
+    width: 54px;
+    height: 54px;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    background: rgba(0, 0, 0, 0.55);
+    color: #fff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    padding: 0;
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    transition: transform 0.15s ease, background 0.15s ease;
+}
+
+.center-ctrl-btn:active {
+    transform: scale(0.92);
+    background: rgba(255, 255, 255, 0.22);
+}
+
+.center-ctrl-btn i {
+    font-size: 26px;
+    line-height: 1;
+}
+
+.center-ctrl-btn.play-pause-btn {
+    width: 68px;
+    height: 68px;
+    background: rgba(0, 0, 0, 0.68);
+    border-color: rgba(255, 255, 255, 0.3);
+}
+
+.center-ctrl-btn.play-pause-btn i {
+    font-size: 34px;
+}
+
+html.mobile .player-header {
+    top: calc(var(--safe-top) + 12px);
+    left: calc(12px + var(--safe-left));
+    right: calc(12px + var(--safe-right));
+    gap: 10px;
+}
+
+html.mobile .player-title {
+    min-width: 0;
+    flex: 1;
+}
+
+html.mobile .player-title-main,
+html.mobile .player-title-sub {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+html.mobile .controls {
+    padding: 16px calc(14px + var(--safe-right)) calc(14px + var(--safe-bottom)) calc(14px + var(--safe-left));
+    gap: 10px;
+}
+
+html.mobile .video-player .progress-bar {
+    height: 7px;
+    touch-action: none;
+}
+
+html.mobile .video-player .progress-bar::before {
+    inset: -16px 0 -12px;
+}
+
+html.mobile .progress-handle {
+    width: 16px;
+    height: 16px;
+    margin: -8px 0 0 -8px;
+}
+
+html.mobile .progress-bar.scrubbing .progress-handle {
+    transform: scale(1.3);
+}
+
+html.mobile .control-buttons {
+    gap: 8px;
+}
+
+html.mobile .control-buttons > button,
+html.mobile .control-buttons .chapters-btn,
+html.mobile .control-buttons .menu-btn {
+    width: 40px;
+    height: 40px;
+}
+
+html.mobile .play-btn {
+    width: 42px !important;
+    height: 42px !important;
+}
+
+html.mobile .play-btn i {
+    font-size: 21px !important;
+}
+
+html.mobile .time {
+    font-size: 12px;
+    min-width: 0;
+}
+
+html.mobile .skip-button {
+    bottom: calc(108px + var(--safe-bottom));
+    right: calc(14px + var(--safe-right));
+    padding: 10px 14px;
+}
+
+html.mobile .skip-button.next-episode {
+    bottom: calc(160px + var(--safe-bottom));
+}
+
+html.mobile .loading-card {
+    min-width: 0;
+    width: calc(100vw - 32px - var(--safe-left) - var(--safe-right));
+    max-width: 420px;
+    padding: 16px;
+    gap: 14px;
+}
+
+html.mobile .loading-poster {
+    width: 64px;
+}
+
+html.mobile .episodes-island {
+    width: min(760px, calc(100vw - 24px - var(--safe-left) - var(--safe-right)));
+    max-height: calc(100dvh - 32px - var(--safe-top) - var(--safe-bottom));
+}
+
+/* Compact mobile menus & submenus with sticky Back button */
+html.mobile .player-track-dropdown,
+html.mobile .submenu,
+html.mobile .settings-submenu,
+html.mobile .stats-submenu {
+    position: fixed;
+    left: auto !important;
+    top: auto !important;
+    right: calc(12px + var(--safe-right));
+    bottom: calc(74px + var(--safe-bottom));
+    width: min(300px, calc(100vw - 24px - var(--safe-left) - var(--safe-right)));
+    min-width: 0;
+    max-width: none;
+    max-height: calc(100dvh - 132px - var(--safe-top) - var(--safe-bottom));
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    transform-origin: bottom right;
+    padding: 6px;
+    border-radius: 12px;
+    animation: pipMenuIn 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+html.mobile .submenu {
+    animation-name: pipSubmenuIn;
+}
+
+html.mobile .settings-submenu,
+html.mobile .stats-submenu {
+    width: min(320px, calc(100vw - 24px - var(--safe-left) - var(--safe-right)));
+}
+
+html.mobile .settings-submenu {
+    padding: 10px;
+}
+
+html.mobile .settings-preview-container {
+    height: 86px;
+    margin-bottom: 8px;
+}
+
+html.mobile .settings-group {
+    margin-bottom: 12px;
+}
+
+html.mobile .settings-group label {
+    font-size: 12px;
+    margin-right: 8px;
+}
+
+html.mobile .submenu-back {
+    top: -6px;
+    padding: 10px 8px 10px 4px;
+    margin-bottom: 6px;
+    font-size: 13px;
+    gap: 4px;
+}
+
+html.mobile .submenu-back i {
+    font-size: 18px;
+}
+
+html.mobile .player-track-option,
+html.mobile .menu-item,
+html.mobile .submenu .menu-item {
+    padding: 10px 10px;
+    font-size: 13px;
+    margin-bottom: 2px;
+}
+
+html.mobile .submenu-trigger i.ri-arrow-right-s-line {
+    transform: none;
+}
+
+@media (max-width: 768px) {
+    .loading-card {
+        min-width: 0;
+        width: calc(100vw - 32px - var(--safe-left) - var(--safe-right));
+        max-width: 420px;
+        padding: 16px;
+        gap: 14px;
+    }
 }
 

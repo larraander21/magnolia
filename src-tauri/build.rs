@@ -80,6 +80,28 @@ fn main() {
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_triple = env::var("TARGET").unwrap_or_default();
 
+    if target_os == "ios" {
+        cc::Build::new()
+            .file("native/ios_mpv.m")
+            .flag("-fobjc-arc")
+            .compile("magnolia_ios_mpv");
+        println!("cargo:rustc-link-lib=framework=UIKit");
+        println!("cargo:rustc-link-lib=framework=WebKit");
+        println!("cargo:rustc-link-lib=framework=QuartzCore");
+        println!("cargo:rustc-link-lib=framework=Metal");
+        println!("cargo:rustc-link-lib=framework=AVFoundation");
+        println!("cargo:rustc-link-lib=framework=CoreGraphics");
+        println!("cargo:rustc-link-lib=framework=Foundation");
+        // libmpv symbols are linked at the Xcode app target stage via SPM (MPVKit).
+        // Allow cdylib linking (when Cargo builds all [lib] crate-types) to defer lookup.
+        println!("cargo:rustc-cdylib-link-arg=-Wl,-undefined,dynamic_lookup");
+        println!("cargo:rerun-if-changed=native/ios_mpv.m");
+        println!("cargo:rerun-if-changed=build.rs");
+        println!("cargo:rerun-if-env-changed=TARGET");
+        tauri_build::build();
+        return;
+    }
+
     let windows_link_name = if mpv_lib_dir.join("mpv.lib").exists() {
         Some("mpv")
     } else if mpv_lib_dir.join("mpv-2.lib").exists() {

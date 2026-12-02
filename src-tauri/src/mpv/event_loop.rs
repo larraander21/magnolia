@@ -13,9 +13,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager};
 
+#[cfg(not(target_os = "ios"))]
 use keepawake::{Builder, KeepAwake};
 
 pub struct WakeLockManager {
+    #[cfg(not(target_os = "ios"))]
     lock: Option<KeepAwake>,
     is_active: bool,
 }
@@ -23,6 +25,7 @@ pub struct WakeLockManager {
 impl WakeLockManager {
     pub fn new() -> Self {
         Self {
+            #[cfg(not(target_os = "ios"))]
             lock: None,
             is_active: false,
         }
@@ -37,26 +40,50 @@ impl WakeLockManager {
     }
 
     fn enable(&mut self) {
-        match Builder::default().display(true).idle(false).create() {
-            Ok(lock) => {
-                self.lock = Some(lock);
-                self.is_active = true;
-                #[cfg(debug_assertions)]
-                println!("[WakeLock] enabled");
+        #[cfg(target_os = "ios")]
+        {
+            unsafe {
+                super::ffi::magnolia_ios_set_idle_timer_disabled(1);
             }
-            Err(e) => {
-                self.lock = None;
-                self.is_active = false;
-                warn!("MPV Event Loop: failed to acquire wakelock: {}", e);
+            self.is_active = true;
+            #[cfg(debug_assertions)]
+            println!("[WakeLock] enabled (iOS idleTimerDisabled)");
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            match Builder::default().display(true).idle(false).create() {
+                Ok(lock) => {
+                    self.lock = Some(lock);
+                    self.is_active = true;
+                    #[cfg(debug_assertions)]
+                    println!("[WakeLock] enabled");
+                }
+                Err(e) => {
+                    self.lock = None;
+                    self.is_active = false;
+                    warn!("MPV Event Loop: failed to acquire wakelock: {}", e);
+                }
             }
         }
     }
 
     fn disable(&mut self) {
-        self.lock.take();
-        self.is_active = false;
-        #[cfg(debug_assertions)]
-        println!("[WakeLock] disabled");
+        #[cfg(target_os = "ios")]
+        {
+            unsafe {
+                super::ffi::magnolia_ios_set_idle_timer_disabled(0);
+            }
+            self.is_active = false;
+            #[cfg(debug_assertions)]
+            println!("[WakeLock] disabled (iOS idleTimerDisabled)");
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            self.lock.take();
+            self.is_active = false;
+            #[cfg(debug_assertions)]
+            println!("[WakeLock] disabled");
+        }
     }
 }
 
