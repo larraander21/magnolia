@@ -92,6 +92,7 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=AVFoundation");
         println!("cargo:rustc-link-lib=framework=CoreGraphics");
         println!("cargo:rustc-link-lib=framework=Foundation");
+        println!("cargo:rustc-link-lib=framework=UniformTypeIdentifiers");
         // libmpv symbols are linked at the Xcode app target stage via SPM (MPVKit).
         // Allow cdylib linking (when Cargo builds all [lib] crate-types) to defer lookup.
         println!("cargo:rustc-cdylib-link-arg=-Wl,-undefined,dynamic_lookup");

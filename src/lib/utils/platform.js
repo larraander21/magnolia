@@ -34,3 +34,20 @@ export function mobileModalLayer() {
     },
   };
 }
+
+// Normalize a value returned by @tauri-apps/plugin-dialog into a local POSIX
+// filesystem path (iOS returns percent-encoded file:// URIs).
+export function normalizeDialogPath(selected) {
+  if (!selected) return "";
+  const raw = typeof selected === "string" ? selected : selected.path || "";
+  if (!raw) return "";
+  if (raw.startsWith("file://")) {
+    const stripped = raw.replace(/^file:\/\/(?:localhost)?/, "");
+    try {
+      return decodeURIComponent(stripped);
+    } catch {
+      return stripped;
+    }
+  }
+  return raw;
+}

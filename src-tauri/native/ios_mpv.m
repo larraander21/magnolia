@@ -3,6 +3,7 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <WebKit/WebKit.h>
 #import <objc/runtime.h>
 #include <math.h>
@@ -804,3 +805,184 @@ void magnolia_ios_open_url(const char *url_str) {
         [[UIApplication sharedApplication] openURL:url options:@{} completionHandler:nil];
     });
 }
+
+// ── Native iOS Folder Picker (UIDocumentPickerViewController + UTTypeFolder) ─
+// tauri-plugin-dialog does not implement directory picking on iOS. Present a
+// native folder picker, read the security-scoped directory via NSFileCoordinator,
+// copy matching subtitle/zip files into a temporary directory, and return that
+// local POSIX path to Rust.
+
+static UIViewController *topMostViewController(void) {
+    UIViewController *vc = findRootViewController();
+    while (vc && vc.presentedViewController && !vc.presentedViewController.isBeingDismissed) {
+        vc = vc.presentedViewController;
+    }
+    return vc;
+}
+
+static BOOL isSubtitleOrZipFilename(NSString *name) {
+    if (!name || [name hasPrefix:@"._"]) {
+        return NO;
+    }
+    NSString *ext = name.pathExtension.lowercaseString;
+    return [ext isEqualToString:@"srt"] ||
+           [ext isEqualToString:@"ass"] ||
+           [ext isEqualToString:@"ssa"] ||
+           [ext isEqualToString:@"vtt"] ||
+           [ext isEqualToString:@"sub"] ||
+           [ext isEqualToString:@"zip"];
+}
+
+@interface MagnoliaFolderPickerDelegate : NSObject <UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate>
+@property (nonatomic, strong) dispatch_semaphore_t semaphore;
+@property (nonatomic, copy) NSString *stagedPath;
+@property (nonatomic, assign) BOOL finished;
+@end
+
+@implementation MagnoliaFolderPickerDelegate
+
+- (void)finishWithPath:(NSString *)path {
+    if (self.finished) {
+        return;
+    }
+    self.finished = YES;
+    self.stagedPath = path;
+    if (self.semaphore) {
+        dispatch_semaphore_signal(self.semaphore);
+    }
+}
+
+- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    (void)controller;
+    NSURL *folderURL = urls.firstObject;
+    if (!folderURL) {
+        [self finishWithPath:nil];
+        return;
+    }
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        BOOL accessed = [folderURL startAccessingSecurityScopedResource];
+        NSString *stagingDir = [NSTemporaryDirectory()
+            stringByAppendingPathComponent:[NSString stringWithFormat:@"magnolia-folder-%@", [[NSUUID UUID] UUIDString]]];
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSError *createErr = nil;
+        if (![fm createDirectoryAtPath:stagingDir withIntermediateDirectories:YES attributes:nil error:&createErr]) {
+            if (accessed) {
+                [folderURL stopAccessingSecurityScopedResource];
+            }
+            [self finishWithPath:nil];
+            return;
+        }
+
+        __block BOOL copiedAny = NO;
+        NSError *coordErr = nil;
+        NSFileCoordinator *coordinator = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
+        [coordinator coordinateReadingItemAtURL:folderURL
+                                        options:NSFileCoordinatorReadingWithoutChanges
+                                          error:&coordErr
+                                     byAccessor:^(NSURL *newURL) {
+            NSString *basePath = newURL.path;
+            NSDirectoryEnumerator<NSURL *> *enumerator = [fm enumeratorAtURL:newURL
+                                                  includingPropertiesForKeys:@[NSURLIsDirectoryKey]
+                                                                     options:NSDirectoryEnumerationSkipsHiddenFiles
+                                                                errorHandler:^BOOL(NSURL *url, NSError *error) {
+                (void)url;
+                (void)error;
+                return YES;
+            }];
+            for (NSURL *itemURL in enumerator) {
+                NSNumber *isDir = nil;
+                [itemURL getResourceValue:&isDir forKey:NSURLIsDirectoryKey error:nil];
+                if (isDir.boolValue) {
+                    if ([itemURL.lastPathComponent isEqualToString:@"__MACOSX"]) {
+                        [enumerator skipDescendants];
+                    }
+                    continue;
+                }
+                if (!isSubtitleOrZipFilename(itemURL.lastPathComponent)) {
+                    continue;
+                }
+                NSString *itemPath = itemURL.path;
+                NSString *relPath = itemURL.lastPathComponent;
+                if ([itemPath hasPrefix:basePath] && itemPath.length > basePath.length) {
+                    relPath = [itemPath substringFromIndex:basePath.length];
+                    while ([relPath hasPrefix:@"/"]) {
+                        relPath = [relPath substringFromIndex:1];
+                    }
+                }
+                NSString *destPath = [stagingDir stringByAppendingPathComponent:relPath];
+                NSString *destParent = [destPath stringByDeletingLastPathComponent];
+                [fm createDirectoryAtPath:destParent withIntermediateDirectories:YES attributes:nil error:nil];
+                [fm removeItemAtPath:destPath error:nil];
+                if ([fm copyItemAtPath:itemPath toPath:destPath error:nil]) {
+                    copiedAny = YES;
+                }
+            }
+        }];
+
+        if (accessed) {
+            [folderURL stopAccessingSecurityScopedResource];
+        }
+
+        // Return stagingDir even if empty (so Rust reports 0 imported cleanly instead of silent no-op).
+        (void)copiedAny;
+        [self finishWithPath:stagingDir];
+    });
+}
+
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
+    (void)controller;
+    [self finishWithPath:nil];
+}
+
+- (void)presentationControllerDidDismiss:(UIPresentationController *)presentationController {
+    (void)presentationController;
+    [self finishWithPath:nil];
+}
+
+@end
+
+static MagnoliaFolderPickerDelegate *g_active_folder_delegate = nil;
+
+char *magnolia_ios_pick_folder(void) {
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    MagnoliaFolderPickerDelegate *delegate = [[MagnoliaFolderPickerDelegate alloc] init];
+    delegate.semaphore = sem;
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIViewController *presenter = topMostViewController();
+        if (!presenter) {
+            [delegate finishWithPath:nil];
+            return;
+        }
+        g_active_folder_delegate = delegate;
+        UIDocumentPickerViewController *picker =
+            [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeFolder]];
+        picker.delegate = delegate;
+        picker.allowsMultipleSelection = NO;
+        picker.modalPresentationStyle = UIModalPresentationFormSheet;
+        if (picker.presentationController) {
+            picker.presentationController.delegate = delegate;
+        }
+        [presenter presentViewController:picker animated:YES completion:nil];
+    });
+
+    dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+
+    NSString *result = delegate.stagedPath;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (g_active_folder_delegate == delegate) {
+            g_active_folder_delegate = nil;
+        }
+    });
+
+    if (!result || result.length == 0) {
+        return NULL;
+    }
+    return strdup(result.UTF8String);
+}
+
+void magnolia_ios_free_str(char *ptr) {
+    free(ptr);
+}
+

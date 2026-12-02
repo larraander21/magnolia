@@ -18,3 +18,40 @@ pub fn notify_watch_state_changed(app: &AppHandle) {
         log::warn!("failed to emit watch-state-changed: {}", e);
     }
 }
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Convert a percent-encoded `file://` URI (as returned by `tauri-plugin-dialog` on iOS)
+/// into a plain local filesystem path for `std::fs` and `libmpv`.
+pub fn normalize_local_path(raw: &str) -> String {
+    let stripped = if let Some(rest) = raw.strip_prefix("file://localhost") {
+        rest
+    } else if let Some(rest) = raw.strip_prefix("file://") {
+        rest
+    } else {
+        return raw.to_string();
+    };
+
+    let bytes = stripped.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| stripped.to_string())
+}

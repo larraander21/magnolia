@@ -4,7 +4,7 @@
   import { cubicOut } from "svelte/easing";
   import { invoke } from "@tauri-apps/api/core";
   import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
-  import { mobileModalLayer } from "./utils/platform.js";
+  import { isIOS, mobileModalLayer, normalizeDialogPath } from "./utils/platform.js";
 
   export let media = null;
   export let details = null;
@@ -59,29 +59,43 @@
 
   async function importFiles() {
     showImportMenu = false;
-    const selected = await openFileDialog({
-      multiple: true,
-      filters: [
-        { name: "Subtitles & Archives", extensions: ["srt", "ass", "ssa", "vtt", "sub", "zip"] },
-      ],
-    });
-    if (!selected) return;
-    const paths = Array.isArray(selected)
-      ? selected.map(f => (typeof f === "string" ? f : f.path))
-      : [typeof selected === "string" ? selected : selected.path];
-    await doImport(paths);
+    try {
+      const selected = await openFileDialog({
+        multiple: true,
+        filters: [
+          { name: "Subtitles & Archives", extensions: ["srt", "ass", "ssa", "vtt", "sub", "zip"] },
+        ],
+      });
+      if (!selected) return;
+      const list = Array.isArray(selected) ? selected : [selected];
+      const paths = list.map(normalizeDialogPath).filter(Boolean);
+      if (paths.length === 0) return;
+      await doImport(paths);
+    } catch (err) {
+      importResult = { imported: 0, skipped: 0, errors: [String(err)] };
+    }
   }
 
   async function importFolder() {
     showImportMenu = false;
-    const selected = await openFileDialog({
-      directory: true,
-      multiple: false,
-    });
-    if (!selected) return;
-    const path = typeof selected === "string" ? selected : selected?.path;
-    if (!path) return;
-    await doImport([path]);
+    try {
+      if (isIOS) {
+        const folderPath = await invoke("pick_ios_folder");
+        if (!folderPath) return;
+        await doImport([folderPath]);
+        return;
+      }
+      const selected = await openFileDialog({
+        directory: true,
+        multiple: false,
+      });
+      if (!selected) return;
+      const path = normalizeDialogPath(selected);
+      if (!path) return;
+      await doImport([path]);
+    } catch (err) {
+      importResult = { imported: 0, skipped: 0, errors: [String(err)] };
+    }
   }
 
   async function doImport(paths) {
@@ -211,7 +225,7 @@
           {#if importResult.errors.length > 0}
             <span class="result-err">
               <i class="ri-error-warning-line"></i>
-              {importResult.errors.length} error{importResult.errors.length !== 1 ? "s" : ""}
+              {importResult.errors.length} error{importResult.errors.length !== 1 ? "s" : ""}: {importResult.errors[0]}
             </span>
           {/if}
         </div>

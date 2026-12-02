@@ -14,7 +14,8 @@ pub async fn list_extensions(core: CoreState<'_>) -> Result<Vec<ExtensionInfo>, 
 
 #[tauri::command]
 pub async fn install_extension_from_path(core: CoreState<'_>, path: String) -> Result<ExtensionInfo, String> {
-    core.extensions.install_from_path(&path).await
+    let normalized = super::normalize_local_path(&path);
+    core.extensions.install_from_path(&normalized).await
 }
 
 #[tauri::command]

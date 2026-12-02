@@ -135,8 +135,11 @@ async fn seek_video(state: State<'_, AppState>, seconds: f64) -> Result<(), Stri
 #[tauri::command]
 async fn mpv_run_command(
     state: State<'_, AppState>,
-    args: Vec<String>,
+    mut args: Vec<String>,
 ) -> Result<(), String> {
+    if args.first().map(|s| s.as_str()) == Some("sub-add") && args.len() >= 2 {
+        args[1] = commands::normalize_local_path(&args[1]);
+    }
     let mpv = state.mpv_player.clone();
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         let guard = mpv.lock().map_err(|e| e.to_string())?;
@@ -436,6 +439,30 @@ fn set_status_bar_hidden(hidden: bool) {
     }
     #[cfg(not(target_os = "ios"))]
     let _ = hidden;
+}
+
+#[tauri::command]
+async fn pick_ios_folder() -> Result<Option<String>, String> {
+    #[cfg(target_os = "ios")]
+    {
+        tokio::task::spawn_blocking(|| {
+            unsafe {
+                let ptr = crate::mpv::ffi::magnolia_ios_pick_folder();
+                if ptr.is_null() {
+                    return Ok(None);
+                }
+                let s = std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned();
+                crate::mpv::ffi::magnolia_ios_free_str(ptr);
+                Ok(Some(s))
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        Ok(None)
+    }
 }
 
 /// The custom traffic-light inset, kept in sync with `trafficLightPosition` in
@@ -1027,6 +1054,7 @@ pub fn run() {
             updater::is_touch_id_sudo_enabled,
             open_external_url,
             set_status_bar_hidden,
+            pick_ios_folder,
             set_traffic_lights_visible,
             load_file,
             video_scaling_mode,

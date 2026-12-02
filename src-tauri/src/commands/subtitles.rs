@@ -24,10 +24,30 @@ pub async fn download_subtitle(url: String) -> Result<String, String> {
 #[tauri::command]
 pub async fn import_subtitle_pack(core: CoreState<'_>, show_id: i64, paths: Vec<String>) -> Result<ImportResult, String> {
     let core = core.inner().clone();
+    let normalized: Vec<String> = paths
+        .iter()
+        .map(|p| super::normalize_local_path(p))
+        .collect();
     // walking folders and unpacking zips is blocking file io
-    tokio::task::spawn_blocking(move || core.subtitle_packs.import(show_id, &paths))
-        .await
-        .map_err(|e| e.to_string())?
+    tokio::task::spawn_blocking(move || {
+        let res = core.subtitle_packs.import(show_id, &normalized);
+        let tmp_dir = std::env::temp_dir();
+        for p in &normalized {
+            let path = std::path::Path::new(p);
+            if path.starts_with(&tmp_dir)
+                && path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.starts_with("magnolia-folder-"))
+                    .unwrap_or(false)
+            {
+                let _ = std::fs::remove_dir_all(path);
+            }
+        }
+        res
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

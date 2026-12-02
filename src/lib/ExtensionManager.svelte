@@ -4,7 +4,7 @@
   import { fade, scale, slide } from 'svelte/transition';
   import { cubicOut } from 'svelte/easing';
   import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
-  import { mobileModalLayer } from './utils/platform.js';
+  import { mobileModalLayer, normalizeDialogPath } from './utils/platform.js';
 
   const dispatch = createEventDispatcher();
 
@@ -76,14 +76,18 @@
   }
 
   async function installFromFile() {
-    const selected = await openFileDialog({
-      multiple: false,
-      filters: [{ name: 'Rhai extension', extensions: ['rhai'] }],
-    });
-    if (!selected) return;
-    const path = typeof selected === 'string' ? selected : selected.path;
-    if (!path) return;
-    await install(() => invoke('install_extension_from_path', { path }));
+    try {
+      const selected = await openFileDialog({
+        multiple: false,
+        filters: [{ name: 'Rhai extension', extensions: ['rhai'] }],
+      });
+      if (!selected) return;
+      const path = normalizeDialogPath(selected);
+      if (!path) return;
+      await install(() => invoke('install_extension_from_path', { path }));
+    } catch (e) {
+      installError = String(e);
+    }
   }
 
   async function installFromUrl() {

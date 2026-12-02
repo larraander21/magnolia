@@ -10,7 +10,7 @@
   import { watchProgressStore } from "./stores/watchProgressStore.js";
 import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTVExternalIds } from "./tmdb.js";
   import { randomSubtitlePreviewBackground } from "./subtitlePreviewBackgrounds.js";
-  import { isWindows, isMacOS, isLinux, isIOS, isMobile } from "./utils/platform.js";
+  import { isWindows, isMacOS, isLinux, isIOS, isMobile, normalizeDialogPath } from "./utils/platform.js";
 
   import { createEventDispatcher } from "svelte";
   import { fade, fly } from "svelte/transition";
@@ -2039,7 +2039,7 @@ let currentSkipSection = null;
       filters: [{ name: "Subtitles", extensions: ["srt", "ass", "ssa", "vtt", "sub"] }],
     });
     if (!selected) return;
-    const path = typeof selected === "string" ? selected : selected.path;
+    const path = normalizeDialogPath(selected);
     if (!path) return;
     loadingSubtitle = true;
     try {

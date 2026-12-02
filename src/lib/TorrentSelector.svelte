@@ -3,7 +3,7 @@
     import { fade, scale, slide } from "svelte/transition";
     import { cubicOut } from 'svelte/easing';
     import { getTrackerPreference, setTrackerPreference } from "./stores/trackerPreference.js";
-    import { mobileModalLayer } from "./utils/platform.js";
+    import { mobileModalLayer, normalizeDialogPath } from "./utils/platform.js";
     import { open } from "@tauri-apps/plugin-dialog";
     import { readFile } from "@tauri-apps/plugin-fs";
     import { invoke } from "@tauri-apps/api/core";
@@ -397,9 +397,10 @@
             });
 
             if (selected) {
-                const fileData = await readFile(selected);
+                const filePath = normalizeDialogPath(selected);
+                const fileData = await readFile(filePath || selected);
                 const base64 = btoa(String.fromCharCode(...fileData));
-                const fileName = selected.split(/[/\\]/).pop();
+                const fileName = (filePath || String(selected)).split(/[/\\]/).pop();
                 const metadata = await invoke("parse_release_title", { title: fileName });
 
                 dispatch("select", {

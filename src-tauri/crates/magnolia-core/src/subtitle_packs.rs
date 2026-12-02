@@ -72,6 +72,9 @@ fn process_single_file(path: &Path, dir: &Path, result: &mut ImportResult) {
         Some(n) => n,
         None => return,
     };
+    if filename.starts_with("._") {
+        return;
+    }
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -98,8 +101,22 @@ fn process_dir(src_dir: &Path, show_dir: &Path, result: &mut ImportResult) {
     let Ok(entries) = std::fs::read_dir(src_dir) else { return };
     for entry in entries.flatten() {
         let p = entry.path();
+        if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+            if name == "__MACOSX" || name.starts_with("._") {
+                continue;
+            }
+        }
         if p.is_dir() {
             process_dir(&p, show_dir, result);
+        } else if p
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("zip"))
+            .unwrap_or(false)
+        {
+            if let Err(e) = process_zip(&p, show_dir, result) {
+                result.errors.push(format!("{}: {}", p.display(), e));
+            }
         } else {
             process_single_file(&p, show_dir, result);
         }
@@ -112,6 +129,9 @@ fn process_zip(zip_path: &Path, show_dir: &Path, result: &mut ImportResult) -> R
     for i in 0..archive.len() {
         let mut zf = archive.by_index(i).map_err(|e| e.to_string())?;
         let name = zf.name().map_err(|e| e.to_string())?.to_string();
+        if name.starts_with("__MACOSX/") || name.contains("/__MACOSX/") {
+            continue;
+        }
         let ext = Path::new(&name)
             .extension()
             .and_then(|e| e.to_str())
@@ -125,6 +145,9 @@ fn process_zip(zip_path: &Path, show_dir: &Path, result: &mut ImportResult) -> R
             .and_then(|n| n.to_str())
             .unwrap_or(&name)
             .to_string();
+        if basename.starts_with("._") {
+            continue;
+        }
         match parse_episode_info(&basename) {
             Some((season, episode)) => {
                 let dest = show_dir.join(dest_filename(season, episode, &ext));
