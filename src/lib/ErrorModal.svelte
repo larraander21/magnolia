@@ -2,6 +2,7 @@
   import { createEventDispatcher, onMount, onDestroy } from "svelte";
   import { fade, scale } from "svelte/transition";
   import { cubicOut } from 'svelte/easing';
+  import { mobileModalLayer } from "./utils/platform.js";
 
   export let message = "";
   export let title = "Something went wrong";
@@ -51,7 +52,7 @@
 
 <!-- svelte-ignore a11y-click-events-have-key-events -->
 <!-- svelte-ignore a11y-no-static-element-interactions -->
-<div class="alert-overlay" transition:fade|global={{ duration: 400, easing: cubicOut }} on:click={close}>
+<div class="alert-overlay" use:mobileModalLayer transition:fade|global={{ duration: 400, easing: cubicOut }} on:click={close}>
   <!-- svelte-ignore a11y-click-events-have-key-events -->
   <!-- svelte-ignore a11y-no-static-element-interactions -->
   <div class="alert-card" role="alertdialog" tabindex="-1" aria-labelledby="error-title" aria-describedby="error-message" on:click|stopPropagation in:scale|global={{ start: 1.08, opacity: 1, duration: 400, easing: cubicOut }} out:scale|global={{ start: 1.08, opacity: 1, duration: 400, easing: cubicOut }}>

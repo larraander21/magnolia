@@ -13,3 +13,24 @@ export const isLinux = current === "linux";
 export const isIOS = current === "ios";
 export const isAndroid = current === "android";
 export const isMobile = isIOS || isAndroid;
+
+let openMobileModals = 0;
+
+// Ref-counted Svelte action that marks <html> while any full-screen modal is
+// mounted on mobile, so the fixed TitleBar hides cleanly instead of painting
+// above modals trapped in WebKit's scroll stacking context.
+export function mobileModalLayer() {
+  if (!isMobile || typeof document === "undefined") {
+    return {};
+  }
+  openMobileModals += 1;
+  document.documentElement.classList.add("mobile-modal-open");
+  return {
+    destroy() {
+      openMobileModals = Math.max(0, openMobileModals - 1);
+      if (openMobileModals === 0) {
+        document.documentElement.classList.remove("mobile-modal-open");
+      }
+    },
+  };
+}

@@ -3,6 +3,7 @@
   import { fade, scale } from "svelte/transition";
   import { cubicOut } from "svelte/easing";
   import { invoke } from "@tauri-apps/api/core";
+  import { mobileModalLayer } from "./utils/platform.js";
 
   export let media = null;
   export let details = null;
@@ -157,7 +158,7 @@
   }
 </script>
 
-<div class="torrent-manager-overlay" transition:fade|global={{ duration: 400, easing: cubicOut }} on:click={close}>
+<div class="torrent-manager-overlay" use:mobileModalLayer transition:fade|global={{ duration: 400, easing: cubicOut }} on:click={close}>
   <div class="torrent-manager-modal" in:scale|global={{ start: 1.08, opacity: 0, duration: 400, easing: cubicOut }} out:scale|global={{ start: 1.08, opacity: 1, duration: 400, easing: cubicOut }} on:click|stopPropagation>
     <div class="torrent-manager-header" class:with-border={isMovie}>
       <div class="header-left">

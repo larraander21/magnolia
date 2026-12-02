@@ -3,6 +3,7 @@
     import { fade, scale, slide } from "svelte/transition";
     import { cubicOut } from 'svelte/easing';
     import { getTrackerPreference, setTrackerPreference } from "./stores/trackerPreference.js";
+    import { mobileModalLayer } from "./utils/platform.js";
     import { open } from "@tauri-apps/plugin-dialog";
     import { readFile } from "@tauri-apps/plugin-fs";
     import { invoke } from "@tauri-apps/api/core";
@@ -427,7 +428,7 @@
 
 <!-- svelte-ignore a11y-click-events-have-key-events -->
 <!-- svelte-ignore a11y-no-static-element-interactions -->
-<div class="modal-overlay" transition:fade|global={{ duration: 300, easing: cubicOut }} on:click={close}>
+<div class="modal-overlay" use:mobileModalLayer transition:fade|global={{ duration: 300, easing: cubicOut }} on:click={close}>
     <div class="modal-content" on:click|stopPropagation in:scale|global={{ start: 1.04, opacity: 1, duration: 300, easing: cubicOut }} out:scale|global={{ start: 1.04, opacity: 1, duration: 300, easing: cubicOut }}>
         <header class="modal-header">
             <div class="header-text">

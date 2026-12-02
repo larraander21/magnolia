@@ -21,6 +21,12 @@ main {
   pointer-events: none;
 }
 
+:global(html.mobile.mobile-modal-open) .titlebar-wrapper {
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
+}
+
 .titlebar-wrapper.hidden :global(*:not(.window-controls):not(.window-controls *)) {
   pointer-events: none;
 }

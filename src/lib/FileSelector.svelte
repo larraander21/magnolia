@@ -2,6 +2,7 @@
     import { createEventDispatcher } from "svelte";
     import { fade, scale, slide } from "svelte/transition";
     import { cubicOut } from "svelte/easing";
+    import { mobileModalLayer } from "./utils/platform.js";
     import { 
         findDifferingPatterns, 
         renderFilenameWithHighlights as renderHighlights, 
@@ -256,7 +257,7 @@
 
 <!-- svelte-ignore a11y-click-events-have-key-events -->
 <!-- svelte-ignore a11y-no-static-element-interactions -->
-<div class="modal-overlay" transition:fade|global={{ duration: 400, easing: cubicOut }} on:click={close}>
+<div class="modal-overlay" use:mobileModalLayer transition:fade|global={{ duration: 400, easing: cubicOut }} on:click={close}>
     <div class="modal-content" on:click|stopPropagation in:scale|global={{ start: 1.08, opacity: 1, duration: 400, easing: cubicOut }} out:scale|global={{ start: 1.08, opacity: 1, duration: 400, easing: cubicOut }}>
         <div class="modal-header">
             <div class="header-title">
@@ -487,6 +488,12 @@
         align-items: center;
         z-index: 9800;
         backdrop-filter: blur(8px);
+        padding: calc(12px + var(--safe-top)) calc(12px + var(--safe-right)) calc(12px + var(--safe-bottom)) calc(12px + var(--safe-left));
+        box-sizing: border-box;
+    }
+
+    :global(html.mobile) .modal-overlay {
+        z-index: 10050;
     }
 
     .modal-content {
@@ -494,6 +501,7 @@
         width: 95%;
         max-width: 1100px;
         max-height: 85vh;
+        max-height: calc(100dvh - 24px - var(--safe-top) - var(--safe-bottom));
         border-radius: var(--border-radius-lg);
         border: 1px solid rgba(255, 255, 255, 0.08);
         display: flex;
@@ -501,6 +509,10 @@
         box-shadow: 0 25px 80px rgba(0, 0, 0, 0.6);
         overflow: hidden;
         position: relative;
+    }
+
+    :global(html.mobile) .modal-content {
+        width: 100%;
     }
 
     .modal-header {

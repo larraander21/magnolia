@@ -4,6 +4,7 @@
   import { fade, scale } from 'svelte/transition';
   import { cubicOut } from 'svelte/easing';
   import { watchHistoryStore } from './stores/watchHistoryStore.js';
+  import { mobileModalLayer } from './utils/platform.js';
   import { myListStore } from './stores/listStore.js';
   
   const dispatch = createEventDispatcher();
@@ -222,7 +223,7 @@
   onMount(loadCache);
 </script>
 
-<div class="modal-overlay" on:click={() => dispatch('close')} transition:fade|global={{ duration: 400, easing: cubicOut }}>
+<div class="modal-overlay" use:mobileModalLayer on:click={() => dispatch('close')} transition:fade|global={{ duration: 400, easing: cubicOut }}>
   <div class="modal-content" on:click|stopPropagation in:scale|global={{ start: 1.08, opacity: 1, duration: 400, easing: cubicOut }} out:scale|global={{ start: 1.08, opacity: 1, duration: 400, easing: cubicOut }}>
     <div class="modal-header">
       <h3>Storage Manager</h3>

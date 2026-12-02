@@ -4,6 +4,7 @@
   import { cubicOut } from "svelte/easing";
   import { invoke } from "@tauri-apps/api/core";
   import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
+  import { mobileModalLayer } from "./utils/platform.js";
 
   export let media = null;
   export let details = null;
@@ -131,6 +132,7 @@
 <!-- svelte-ignore a11y-no-static-element-interactions -->
 <div
   class="spm-overlay"
+  use:mobileModalLayer
   transition:fade|global={{ duration: 300, easing: cubicOut }}
   on:click={close}
 >
