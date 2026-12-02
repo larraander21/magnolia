@@ -113,7 +113,7 @@ jobs:
           plist["NSAppTransportSecurity"] = ats
 
           plist["UIStatusBarStyle"] = "UIStatusBarStyleLightContent"
-          plist["UIViewControllerBasedStatusBarAppearance"] = False
+          plist["UIViewControllerBasedStatusBarAppearance"] = True
           plist["UIBackgroundModes"] = ["audio"]
           plist["UISupportedInterfaceOrientations"] = [
               "UIInterfaceOrientationPortrait",

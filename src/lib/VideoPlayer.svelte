@@ -10,7 +10,7 @@
   import { watchProgressStore } from "./stores/watchProgressStore.js";
 import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTVExternalIds } from "./tmdb.js";
   import { randomSubtitlePreviewBackground } from "./subtitlePreviewBackgrounds.js";
-  import { isWindows, isMacOS, isLinux, isMobile } from "./utils/platform.js";
+  import { isWindows, isMacOS, isLinux, isIOS, isMobile } from "./utils/platform.js";
 
   import { createEventDispatcher } from "svelte";
   import { fade, fly } from "svelte/transition";
@@ -1583,6 +1583,13 @@ let currentSkipSection = null;
     showScalingSubmenu ||
     showEpisodesPanel;
 
+  $: hasMobileSubmenu =
+    isMobile &&
+    (showAudioSubmenu ||
+      showSubtitleSubmenu ||
+      showSubtitleSettings ||
+      showStatsSubmenu);
+
   function scheduleControlsHide() {
     clearTimeout(controlsTimeout);
     const delay = isMobile ? 3500 : CONTROLS_HIDE_TIMEOUT;
@@ -2721,6 +2728,9 @@ let currentSkipSection = null;
 
   onMount(async () => {
     console.log("VideoPlayer mounted");
+    if (isIOS) {
+      invoke("set_status_bar_hidden", { hidden: true }).catch(() => {});
+    }
     
     // Load settings from backend
     try {
@@ -2889,6 +2899,9 @@ let currentSkipSection = null;
   });
 
   onDestroy(async () => {
+    if (isIOS) {
+      invoke("set_status_bar_hidden", { hidden: false }).catch(() => {});
+    }
     clearTimeout(stallTimer);
     // the interval only saves every 10s, so flush the final position on close
     saveProgress();
@@ -3253,7 +3266,7 @@ let currentSkipSection = null;
           <i class="ri-settings-3-line"></i>
         </button>
         {#if showPlayerMenu}
-          <div class="player-track-dropdown player-menu" bind:this={playerMenuElement} out:fade={menuOut}>
+          <div class="player-track-dropdown player-menu" class:mobile-submenu-behind={hasMobileSubmenu} bind:this={playerMenuElement} out:fade={menuOut}>
             <!-- Audio Submenu -->
             {#if videoMetadata?.audio_tracks && videoMetadata.audio_tracks.length > 0}
               <div class="submenu-container">
@@ -3450,7 +3463,7 @@ let currentSkipSection = null;
 
         <!-- Subtitle Submenu (floating) -->
         {#if showSubtitleSubmenu}
-          <div class="submenu" style="left: {subtitleSubmenuX}px; top: {subtitleSubmenuY}px;" bind:this={subtitleSubmenuElement} out:fly={submenuOut}>
+          <div class="submenu" class:mobile-submenu-behind={isMobile && showSubtitleSettings} style="left: {subtitleSubmenuX}px; top: {subtitleSubmenuY}px;" bind:this={subtitleSubmenuElement} out:fly={submenuOut}>
             {#if pipMode || isMobile}
               <button class="submenu-back" on:click|stopPropagation={() => (showSubtitleSubmenu = false)}>
                 <i class="ri-arrow-left-s-line"></i> Subtitles

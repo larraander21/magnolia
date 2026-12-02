@@ -351,11 +351,13 @@ pub(crate) unsafe fn soia_sync_layer_geometry(ns_view: *mut c_void, _utils: usiz
 // handle.rs; `soia_utils_*` hooks manage lifecycle cleanup and resize sync.
 #[cfg(target_os = "ios")]
 unsafe extern "C" {
+    static ra_ctx_vulkan_moltenvk: u8;
     pub(crate) fn magnolia_ios_mpv_attach(ui_view: *mut c_void) -> *mut c_void;
     pub(crate) fn magnolia_ios_mpv_set_ctx(mpv_ctx: *mut c_void);
     pub(crate) fn magnolia_ios_mpv_sync(ui_view: *mut c_void);
     pub(crate) fn magnolia_ios_mpv_detach();
     pub(crate) fn magnolia_ios_set_idle_timer_disabled(disabled: c_int);
+    pub(crate) fn magnolia_ios_set_status_bar_hidden(hidden: c_int);
     pub(crate) fn magnolia_ios_open_url(url: *const c_char);
 }
 
@@ -368,6 +370,8 @@ pub(crate) unsafe fn soia_utils_create(
     _auth_payload: *const c_char,
     _auth_signature_hex: *const c_char,
 ) -> *mut SoiaUtils {
+    // Keep our MoltenVK context override (with proper resize/rotation handling) from being dead-stripped.
+    std::hint::black_box(&raw const ra_ctx_vulkan_moltenvk);
     magnolia_ios_mpv_set_ctx(mpv_ctx);
     std::ptr::NonNull::<SoiaUtils>::dangling().as_ptr()
 }

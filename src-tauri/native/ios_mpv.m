@@ -4,8 +4,12 @@
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
+#import <objc/runtime.h>
+#include <math.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdlib.h>
 
 // libmpv C API symbols resolved from MPVKit (Libmpv.xcframework) at app link time.
@@ -13,6 +17,223 @@ extern int mpv_set_option_string(void *ctx, const char *name, const char *data);
 extern int mpv_set_property_string(void *ctx, const char *name, const char *data);
 extern char *mpv_get_property_string(void *ctx, const char *name);
 extern void mpv_free(void *data);
+
+// ── Custom MoltenVK ra_ctx override (mpv v0.41.0 ABI) ──────────────────────
+// MPVKit 1.0.0's context_moltenvk.m returns VO_NOTIMPL from moltenvk_control
+// and never notifies mpv's vo_gpu_next on CAMetalLayer resize/rotation, leaving
+// vo->dwidth/dheight stuck at the initial orientation. Defining
+// ra_ctx_vulkan_moltenvk here (in libapp.a, linked before Libmpv.framework)
+// adds proper resize handling via libmpv's own ra_vk_ctx_resize + vo_event.
+
+typedef struct VkInstance_T *VkInstance;
+typedef uint64_t VkSurfaceKHR;
+typedef int32_t VkResult;
+typedef struct {
+    int32_t sType;
+    const void *pNext;
+    uint32_t flags;
+    const void *pLayer;
+} VkMetalSurfaceCreateInfoEXT;
+
+#define VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT 1000217000
+#define VK_PRESENT_MODE_FIFO_KHR 2
+
+typedef const struct pl_vk_inst_t {
+    VkInstance instance;
+} *pl_vk_inst;
+
+struct mpvk_ctx {
+    const void *pllog;
+    pl_vk_inst vkinst;
+    void *vulkan;
+    void *gpu;
+    const void *swapchain;
+    VkSurfaceKHR surface;
+};
+
+struct ra_ctx_opts {
+    bool allow_sw;
+    bool want_alpha;
+    bool debug;
+    bool probing;
+    bool composition;
+    void *context_list;
+    void *context_type_list;
+};
+
+struct ra_ctx_fns;
+
+struct ra_ctx {
+    void *vo;
+    void *ra;
+    void *global;
+    void *log;
+    struct ra_ctx_opts opts;
+    const struct ra_ctx_fns *fns;
+    void *swapchain;
+    void *spirv;
+    void *priv;
+};
+
+struct ra_ctx_fns {
+    const char *type;
+    const char *name;
+    const char *description;
+    bool (*reconfig)(struct ra_ctx *ctx);
+    bool (*pass_colorspace)(struct ra_ctx *ctx);
+    int (*control)(struct ra_ctx *ctx, int *events, int request, void *arg);
+    void (*wakeup)(struct ra_ctx *ctx);
+    void (*wait_events)(struct ra_ctx *ctx, int64_t until_time_ns);
+    void (*update_render_opts)(struct ra_ctx *ctx);
+    bool (*init)(struct ra_ctx *ctx);
+    void (*uninit)(struct ra_ctx *ctx);
+};
+
+struct ra_ctx_params {
+    bool (*check_visible)(struct ra_ctx *ctx);
+    int (*color_depth)(struct ra_ctx *ctx);
+    void *preferred_csp;
+    void (*get_vsync)(struct ra_ctx *ctx, void *info);
+    void (*swap_buffers)(struct ra_ctx *ctx);
+};
+
+extern bool mpvk_init(struct mpvk_ctx *vk, struct ra_ctx *ctx, const char *surface_ext);
+extern void mpvk_uninit(struct mpvk_ctx *vk);
+extern bool ra_vk_ctx_init(struct ra_ctx *ctx, struct mpvk_ctx *vk,
+                           struct ra_ctx_params params, int preferred_mode);
+extern void ra_vk_ctx_uninit(struct ra_ctx *ctx);
+extern bool ra_vk_ctx_resize(struct ra_ctx *ctx, int width, int height);
+extern void vo_event(void *vo, int event);
+extern VkResult vkCreateMetalSurfaceEXT(VkInstance instance,
+                                        const VkMetalSurfaceCreateInfoEXT *pCreateInfo,
+                                        const void *pAllocator,
+                                        VkSurfaceKHR *pSurface);
+
+#define VO_EVENT_EXPOSE (1 << 0)
+#define VO_EVENT_RESIZE (1 << 1)
+#define VOCTRL_CHECK_EVENTS 2
+#define VO_TRUE 1
+#define VO_NOTIMPL -3
+
+static pthread_mutex_t g_vo_lock = PTHREAD_MUTEX_INITIALIZER;
+static void *g_active_vo = NULL;
+static CAMetalLayer *g_metal_layer = nil;
+static _Atomic int g_pixel_w = 1;
+static _Atomic int g_pixel_h = 1;
+
+struct magnolia_moltenvk_priv {
+    struct mpvk_ctx vk;
+    int w;
+    int h;
+};
+
+static bool magnolia_moltenvk_do_resize(struct ra_ctx *ctx) {
+    struct magnolia_moltenvk_priv *p = ctx->priv;
+    int w = atomic_load(&g_pixel_w);
+    int h = atomic_load(&g_pixel_h);
+    if ((w <= 1 || h <= 1) && g_metal_layer) {
+        CGSize ds = g_metal_layer.drawableSize;
+        if (ds.width > 1.0 && ds.height > 1.0) {
+            w = (int)llround(ds.width);
+            h = (int)llround(ds.height);
+        }
+    }
+    if (w <= 1 || h <= 1) {
+        return true;
+    }
+    bool ok = ra_vk_ctx_resize(ctx, w, h);
+    p->w = w;
+    p->h = h;
+    return ok;
+}
+
+static void magnolia_moltenvk_uninit(struct ra_ctx *ctx) {
+    pthread_mutex_lock(&g_vo_lock);
+    if (g_active_vo == ctx->vo) {
+        g_active_vo = NULL;
+    }
+    pthread_mutex_unlock(&g_vo_lock);
+
+    struct magnolia_moltenvk_priv *p = ctx->priv;
+    if (!p) {
+        return;
+    }
+    ra_vk_ctx_uninit(ctx);
+    mpvk_uninit(&p->vk);
+    free(p);
+    ctx->priv = NULL;
+}
+
+static bool magnolia_moltenvk_init(struct ra_ctx *ctx) {
+    if (!g_metal_layer) {
+        return false;
+    }
+    struct magnolia_moltenvk_priv *p = calloc(1, sizeof(struct magnolia_moltenvk_priv));
+    if (!p) {
+        return false;
+    }
+    ctx->priv = p;
+    struct mpvk_ctx *vk = &p->vk;
+
+    if (!mpvk_init(vk, ctx, "VK_EXT_metal_surface")) {
+        goto fail;
+    }
+
+    VkMetalSurfaceCreateInfoEXT info = {
+        .sType = VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT,
+        .pNext = NULL,
+        .flags = 0,
+        .pLayer = (__bridge const void *)g_metal_layer,
+    };
+
+    VkResult res = vkCreateMetalSurfaceEXT(vk->vkinst->instance, &info, NULL, &vk->surface);
+    if (res != 0) {
+        goto fail;
+    }
+
+    struct ra_ctx_params params = {0};
+    if (!ra_vk_ctx_init(ctx, vk, params, VK_PRESENT_MODE_FIFO_KHR)) {
+        goto fail;
+    }
+
+    pthread_mutex_lock(&g_vo_lock);
+    g_active_vo = ctx->vo;
+    pthread_mutex_unlock(&g_vo_lock);
+
+    return true;
+fail:
+    magnolia_moltenvk_uninit(ctx);
+    return false;
+}
+
+static bool magnolia_moltenvk_reconfig(struct ra_ctx *ctx) {
+    return magnolia_moltenvk_do_resize(ctx);
+}
+
+static int magnolia_moltenvk_control(struct ra_ctx *ctx, int *events, int request, void *arg) {
+    (void)arg;
+    struct magnolia_moltenvk_priv *p = ctx->priv;
+    int w = atomic_load(&g_pixel_w);
+    int h = atomic_load(&g_pixel_h);
+    if (w > 1 && h > 1 && (p->w != w || p->h != h)) {
+        magnolia_moltenvk_do_resize(ctx);
+        *events |= VO_EVENT_RESIZE | VO_EVENT_EXPOSE;
+    }
+    return request == VOCTRL_CHECK_EVENTS ? VO_TRUE : VO_NOTIMPL;
+}
+
+__attribute__((visibility("default"), used))
+const struct ra_ctx_fns ra_ctx_vulkan_moltenvk = {
+    .type = "vulkan",
+    .name = "moltenvk",
+    .description = "iOS/Vulkan (via MoltenVK)",
+    .reconfig = magnolia_moltenvk_reconfig,
+    .control = magnolia_moltenvk_control,
+    .init = magnolia_moltenvk_init,
+    .uninit = magnolia_moltenvk_uninit,
+};
+
+// ── CAMetalLayer & UIView host ──────────────────────────────────────────────
 
 // MoltenVK sets drawableSize to 1x1 to force a presentation to complete, which can
 // leave the layer stuck at 1x1 or flicker (same workaround as mpv / MPVKit MetalLayer).
@@ -83,13 +304,46 @@ extern void mpv_free(void *data);
     }
 
     CGSize boundsSize = self.bounds.size;
+    if ((boundsSize.width <= 1.0 || boundsSize.height <= 1.0) && self.superview) {
+        boundsSize = self.superview.bounds.size;
+    }
+    if ((boundsSize.width <= 1.0 || boundsSize.height <= 1.0) && self.window) {
+        boundsSize = self.window.bounds.size;
+    }
+
+    int newW = (int)llround(boundsSize.width * scale);
+    int newH = (int)llround(boundsSize.height * scale);
+
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     metalLayer.contentsScale = scale;
-    if (boundsSize.width > 1.0 && boundsSize.height > 1.0) {
-        metalLayer.drawableSize = CGSizeMake(boundsSize.width * scale, boundsSize.height * scale);
+    if (newW > 1 && newH > 1) {
+        metalLayer.drawableSize = CGSizeMake((CGFloat)newW, (CGFloat)newH);
     }
     [CATransaction commit];
+
+    if (newW > 1 && newH > 1) {
+        int prevW = atomic_exchange(&g_pixel_w, newW);
+        int prevH = atomic_exchange(&g_pixel_h, newH);
+        if (prevW != newW || prevH != newH) {
+            pthread_mutex_lock(&g_vo_lock);
+            void *vo = g_active_vo;
+            if (vo != NULL) {
+                vo_event(vo, VO_EVENT_RESIZE | VO_EVENT_EXPOSE);
+            }
+            pthread_mutex_unlock(&g_vo_lock);
+        }
+    }
+}
+
+- (void)setFrame:(CGRect)frame {
+    [super setFrame:frame];
+    [self syncMetalLayer];
+}
+
+- (void)setBounds:(CGRect)bounds {
+    [super setBounds:bounds];
+    [self syncMetalLayer];
 }
 
 - (void)layoutSubviews {
@@ -104,11 +358,97 @@ extern void mpv_free(void *data);
 
 @end
 
+// ── Global host state & Status Bar / Home Indicator control ────────────────
+
 static pthread_mutex_t g_mpv_lock = PTHREAD_MUTEX_INITIALIZER;
 static void *g_mpv_ctx = NULL;
 static bool g_vid_disabled_for_bg = false;
 static MagnoliaMpvView *g_mpv_view = nil;
 static __weak UIView *g_host_view = nil;
+static BOOL g_status_bar_hidden = NO;
+
+static UIViewController *findRootViewController(void) {
+    if (g_host_view && g_host_view.window && g_host_view.window.rootViewController) {
+        return g_host_view.window.rootViewController;
+    }
+    NSSet<UIScene *> *scenes = [UIApplication sharedApplication].connectedScenes;
+    for (UIScene *scene in scenes) {
+        if ([scene isKindOfClass:[UIWindowScene class]]) {
+            UIWindowScene *windowScene = (UIWindowScene *)scene;
+            for (UIWindow *win in windowScene.windows) {
+                if (win.isKeyWindow && win.rootViewController) {
+                    return win.rootViewController;
+                }
+            }
+            for (UIWindow *win in windowScene.windows) {
+                if (win.rootViewController) {
+                    return win.rootViewController;
+                }
+            }
+        }
+    }
+    return nil;
+}
+
+static UIStatusBarStyle magnoliaPreferredStatusBarStyle(id self, SEL _cmd) {
+    (void)self;
+    (void)_cmd;
+    return UIStatusBarStyleLightContent;
+}
+
+static BOOL magnoliaPrefersStatusBarHidden(id self, SEL _cmd) {
+    (void)self;
+    (void)_cmd;
+    return g_status_bar_hidden;
+}
+
+static UIStatusBarAnimation magnoliaPreferredStatusBarUpdateAnimation(id self, SEL _cmd) {
+    (void)self;
+    (void)_cmd;
+    return UIStatusBarAnimationFade;
+}
+
+static BOOL magnoliaPrefersHomeIndicatorAutoHidden(id self, SEL _cmd) {
+    (void)self;
+    (void)_cmd;
+    return g_status_bar_hidden;
+}
+
+static void installStatusBarHooks(UIViewController *vc) {
+    if (!vc) {
+        return;
+    }
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        Class cls = [vc class];
+        class_replaceMethod(cls,
+                            @selector(preferredStatusBarStyle),
+                            (IMP)magnoliaPreferredStatusBarStyle,
+                            "q@:");
+        class_replaceMethod(cls,
+                            @selector(prefersStatusBarHidden),
+                            (IMP)magnoliaPrefersStatusBarHidden,
+                            "B@:");
+        class_replaceMethod(cls,
+                            @selector(preferredStatusBarUpdateAnimation),
+                            (IMP)magnoliaPreferredStatusBarUpdateAnimation,
+                            "q@:");
+        class_replaceMethod(cls,
+                            @selector(prefersHomeIndicatorAutoHidden),
+                            (IMP)magnoliaPrefersHomeIndicatorAutoHidden,
+                            "B@:");
+    });
+}
+
+static void pinViewToSuperview(UIView *view, UIView *superview) {
+    view.translatesAutoresizingMaskIntoConstraints = NO;
+    [NSLayoutConstraint activateConstraints:@[
+        [view.topAnchor constraintEqualToAnchor:superview.topAnchor],
+        [view.bottomAnchor constraintEqualToAnchor:superview.bottomAnchor],
+        [view.leadingAnchor constraintEqualToAnchor:superview.leadingAnchor],
+        [view.trailingAnchor constraintEqualToAnchor:superview.trailingAnchor],
+    ]];
+}
 
 static void configureAudioSession(void) {
     AVAudioSession *session = [AVAudioSession sharedInstance];
@@ -184,9 +524,8 @@ static void configureWebViewsInHierarchy(UIView *view) {
 
     dispatch_async(dispatch_get_main_queue(), ^{
         if (g_mpv_view) {
-            if (g_mpv_view.superview) {
-                g_mpv_view.frame = g_mpv_view.superview.bounds;
-            }
+            [g_mpv_view setNeedsLayout];
+            [g_mpv_view layoutIfNeeded];
             [g_mpv_view syncMetalLayer];
         }
         if (g_host_view) {
@@ -207,9 +546,8 @@ static void configureWebViewsInHierarchy(UIView *view) {
 
     dispatch_async(dispatch_get_main_queue(), ^{
         if (g_mpv_view) {
-            if (g_mpv_view.superview) {
-                g_mpv_view.frame = g_mpv_view.superview.bounds;
-            }
+            [g_mpv_view setNeedsLayout];
+            [g_mpv_view layoutIfNeeded];
             [g_mpv_view syncMetalLayer];
         }
     });
@@ -233,10 +571,17 @@ static void configureWebViewsInHierarchy(UIView *view) {
     (void)notification;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (g_mpv_view) {
-            if (g_mpv_view.superview) {
-                g_mpv_view.frame = g_mpv_view.superview.bounds;
-            }
             [g_mpv_view setNeedsLayout];
+            [g_mpv_view layoutIfNeeded];
+            [g_mpv_view syncMetalLayer];
+        }
+    });
+    // Also re-sync once the UIKit rotation transition finishes updating bounds.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(180 * NSEC_PER_MSEC)),
+                   dispatch_get_main_queue(), ^{
+        if (g_mpv_view) {
+            [g_mpv_view setNeedsLayout];
+            [g_mpv_view layoutIfNeeded];
             [g_mpv_view syncMetalLayer];
         }
     });
@@ -250,6 +595,7 @@ static void registerObservers(void) {
     if (g_observer != nil) {
         return;
     }
+    [[UIDevice currentDevice] beginGeneratingDeviceOrientationNotifications];
     g_observer = [[MagnoliaLifecycleObserver alloc] init];
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
     [nc addObserver:g_observer
@@ -299,41 +645,58 @@ void *magnolia_ios_mpv_attach(void *ui_view_ptr) {
         if (g_mpv_view) {
             [g_mpv_view removeFromSuperview];
             g_mpv_view = nil;
+            g_metal_layer = nil;
         }
 
         if ([rootView isKindOfClass:[WKWebView class]]) {
             configureSingleWebView((WKWebView *)rootView);
             UIView *parent = rootView.superview;
             if (parent) {
-                MagnoliaMpvView *mpvView = [[MagnoliaMpvView alloc] initWithFrame:rootView.frame];
+                MagnoliaMpvView *mpvView = [[MagnoliaMpvView alloc] initWithFrame:parent.bounds];
                 [parent insertSubview:mpvView belowSubview:rootView];
+                pinViewToSuperview(mpvView, parent);
                 g_mpv_view = mpvView;
             } else {
                 MagnoliaMpvView *mpvView = [[MagnoliaMpvView alloc] initWithFrame:rootView.bounds];
                 [rootView insertSubview:mpvView atIndex:0];
+                pinViewToSuperview(mpvView, rootView);
                 g_mpv_view = mpvView;
             }
         } else {
             rootView.backgroundColor = [UIColor blackColor];
             MagnoliaMpvView *mpvView = [[MagnoliaMpvView alloc] initWithFrame:rootView.bounds];
             [rootView insertSubview:mpvView atIndex:0];
+            pinViewToSuperview(mpvView, rootView);
             g_mpv_view = mpvView;
             configureWebViewsInHierarchy(rootView);
         }
 
+        [g_mpv_view layoutIfNeeded];
         [g_mpv_view syncMetalLayer];
-        layer_ptr = (__bridge void *)g_mpv_view.layer;
+        g_metal_layer = (CAMetalLayer *)g_mpv_view.layer;
+        layer_ptr = (__bridge void *)g_metal_layer;
 
-        // Re-apply WKWebView transparency on the next run-loop tick in case wry finishes
-        // attaching or configuring WKWebView after setup returns.
+        UIViewController *vc = findRootViewController();
+        if (vc) {
+            installStatusBarHooks(vc);
+            [vc setNeedsStatusBarAppearanceUpdate];
+        }
+
+        // Re-apply WKWebView transparency and status bar hooks on the next run-loop tick
+        // in case wry/tao finishes attaching the window or WKWebView after setup returns.
         dispatch_async(dispatch_get_main_queue(), ^{
             UIView *host = g_host_view;
             if (host) {
                 configureWebViewsInHierarchy(host);
             }
-            if (g_mpv_view && g_mpv_view.superview) {
-                g_mpv_view.frame = g_mpv_view.superview.bounds;
+            if (g_mpv_view) {
+                [g_mpv_view layoutIfNeeded];
                 [g_mpv_view syncMetalLayer];
+            }
+            UIViewController *rootVC = findRootViewController();
+            if (rootVC) {
+                installStatusBarHooks(rootVC);
+                [rootVC setNeedsStatusBarAppearanceUpdate];
             }
         });
     };
@@ -363,9 +726,8 @@ void magnolia_ios_mpv_sync(void *ui_view_ptr) {
             configureWebViewsInHierarchy(g_host_view);
         }
         if (g_mpv_view) {
-            if (g_mpv_view.superview) {
-                g_mpv_view.frame = g_mpv_view.superview.bounds;
-            }
+            [g_mpv_view setNeedsLayout];
+            [g_mpv_view layoutIfNeeded];
             [g_mpv_view syncMetalLayer];
         }
     });
@@ -383,8 +745,15 @@ void magnolia_ios_mpv_detach(void) {
             [g_mpv_view removeFromSuperview];
             g_mpv_view = nil;
         }
+        g_metal_layer = nil;
         g_host_view = nil;
+        g_status_bar_hidden = NO;
         [UIApplication sharedApplication].idleTimerDisabled = NO;
+        UIViewController *vc = findRootViewController();
+        if (vc) {
+            [vc setNeedsStatusBarAppearanceUpdate];
+            [vc setNeedsUpdateOfHomeIndicatorAutoHidden];
+        }
     };
 
     if ([NSThread isMainThread]) {
@@ -398,6 +767,24 @@ void magnolia_ios_set_idle_timer_disabled(int disabled) {
     BOOL flag = disabled != 0;
     dispatch_async(dispatch_get_main_queue(), ^{
         [UIApplication sharedApplication].idleTimerDisabled = flag;
+    });
+}
+
+void magnolia_ios_set_status_bar_hidden(int hidden) {
+    BOOL flag = hidden != 0;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        g_status_bar_hidden = flag;
+        UIViewController *vc = findRootViewController();
+        if (vc) {
+            installStatusBarHooks(vc);
+            [UIView animateWithDuration:0.2 animations:^{
+                [vc setNeedsStatusBarAppearanceUpdate];
+            }];
+            [vc setNeedsUpdateOfHomeIndicatorAutoHidden];
+        }
+        if (g_mpv_view) {
+            [g_mpv_view syncMetalLayer];
+        }
     });
 }
 

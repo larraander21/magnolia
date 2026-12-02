@@ -1419,7 +1419,7 @@
     backdrop-filter: blur(10px);
     box-shadow: var(--shadow-highlight), var(--shadow-depth);
     border-radius: var(--border-radius-md);
-    z-index: 100;
+    z-index: 1004;
     max-height: calc(100vh - 120px);
     overflow-y: auto;
 }
@@ -2979,10 +2979,14 @@ html:not(.macos):not(.ios) .player-track-dropdown {
 }
 
 html.mobile .player-header {
-    top: calc(var(--safe-top) + 12px);
+    top: max(14px, calc(var(--safe-top) + 6px));
     left: calc(12px + var(--safe-left));
     right: calc(12px + var(--safe-right));
     gap: 10px;
+}
+
+html.ios .player-header {
+    top: max(14px, var(--safe-top));
 }
 
 html.mobile .player-title {
@@ -3096,13 +3100,25 @@ html.mobile .stats-submenu {
     animation: pipMenuIn 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+html.mobile .player-track-dropdown {
+    z-index: 1001;
+}
+
 html.mobile .submenu:not(.scaling-dropdown) {
     animation-name: pipSubmenuIn;
+    z-index: 1002;
 }
 
 html.mobile .settings-submenu,
 html.mobile .stats-submenu {
-    width: min(320px, calc(100vw - 24px - var(--safe-left) - var(--safe-right)));
+    z-index: 1004;
+    width: min(340px, calc(100vw - 24px - var(--safe-left) - var(--safe-right)));
+}
+
+html.mobile .mobile-submenu-behind {
+    opacity: 0 !important;
+    pointer-events: none !important;
+    visibility: hidden;
 }
 
 @media (max-height: 500px) {
@@ -3116,7 +3132,11 @@ html.mobile .stats-submenu {
     html.mobile .settings-submenu,
     html.mobile .stats-submenu {
         bottom: calc(84px + var(--safe-bottom));
-        max-height: calc(100dvh - 138px - var(--safe-top) - var(--safe-bottom));
+        max-height: calc(100dvh - 134px - var(--safe-top) - var(--safe-bottom));
+    }
+
+    html.mobile .settings-preview-container {
+        height: 64px;
     }
 
     html.mobile .center-ctrl-btn {
@@ -3131,21 +3151,49 @@ html.mobile .stats-submenu {
 }
 
 html.mobile .settings-submenu {
-    padding: 10px;
+    padding: 10px 12px;
 }
 
 html.mobile .settings-preview-container {
-    height: 86px;
+    height: 82px;
     margin-bottom: 8px;
 }
 
 html.mobile .settings-group {
-    margin-bottom: 12px;
+    margin-bottom: 10px;
+    gap: 8px;
 }
 
 html.mobile .settings-group label {
     font-size: 12px;
-    margin-right: 8px;
+    margin-right: 4px;
+}
+
+html.mobile .settings-controls-wrapper {
+    gap: 4px;
+    min-width: 0;
+}
+
+html.mobile .settings-btn {
+    width: 26px;
+    height: 26px;
+    font-size: 14px;
+}
+
+html.mobile .settings-btn.seg-btn {
+    width: auto;
+    padding: 0 7px;
+    font-size: 11px;
+}
+
+html.mobile .settings-value {
+    min-width: 36px;
+    font-size: 12px;
+}
+
+html.mobile .settings-reset-btn {
+    width: 24px;
+    height: 24px;
 }
 
 html.mobile .submenu-back {

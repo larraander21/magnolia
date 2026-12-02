@@ -428,6 +428,16 @@ fn open_external_url(url: String) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+fn set_status_bar_hidden(hidden: bool) {
+    #[cfg(target_os = "ios")]
+    unsafe {
+        crate::mpv::ffi::magnolia_ios_set_status_bar_hidden(if hidden { 1 } else { 0 });
+    }
+    #[cfg(not(target_os = "ios"))]
+    let _ = hidden;
+}
+
 /// The custom traffic-light inset, kept in sync with `trafficLightPosition` in
 /// tauri.macos.conf.json. Tao normally reapplies this on every content-view
 /// `drawRect:`, but our webview is a static transparent layer over mpv and
@@ -1016,6 +1026,7 @@ pub fn run() {
             updater::enable_touch_id_sudo,
             updater::is_touch_id_sudo_enabled,
             open_external_url,
+            set_status_bar_hidden,
             set_traffic_lights_visible,
             load_file,
             video_scaling_mode,
