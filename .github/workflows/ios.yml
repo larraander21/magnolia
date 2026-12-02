@@ -120,6 +120,12 @@ jobs:
               "UIInterfaceOrientationLandscapeLeft",
               "UIInterfaceOrientationLandscapeRight",
           ]
+          plist["LSApplicationQueriesSchemes"] = [
+              "vlc",
+              "vlc-x-callback",
+              "infuse",
+              "outplayer",
+          ]
 
           with plist_path.open("wb") as f:
               plistlib.dump(plist, f)

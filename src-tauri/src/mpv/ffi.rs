@@ -361,6 +361,7 @@ unsafe extern "C" {
     pub(crate) fn magnolia_ios_open_url(url: *const c_char);
     pub(crate) fn magnolia_ios_pick_folder() -> *mut c_char;
     pub(crate) fn magnolia_ios_free_str(ptr: *mut c_char);
+    pub(crate) fn magnolia_ios_copy_text(text: *const c_char);
 }
 
 #[cfg(target_os = "ios")]

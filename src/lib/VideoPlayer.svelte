@@ -132,10 +132,31 @@ import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTV
   let showAudioSubmenu = false;
   let showSubtitleSubmenu = false;
   let showSubtitleSettings = false;
+  let showZoomSubmenu = false;
+  let zoomSubmenuElement = null;
+  let zoomSubmenuX = 0;
+  let zoomSubmenuY = 0;
+  let videoZoomMode = "fit"; // "fit" | "original" | "fill" | "stretch"
+  let videoAspectRatio = "auto"; // "auto" | "16:9" | "4:3" | "21:9"
+  let videoPanscan = 0; // 0 .. 1
+  let videoZoomPercent = 100; // 50 .. 200
+  let streamLinkCopied = false;
+  let streamLinkCopiedTimer = null;
+  let subtitleResizeTimer = null;
   let subtitlePreviewBg = randomSubtitlePreviewBackground();
   let subtitleSettingsElement = null;
   let subtitleSettingsX = 0;
   let subtitleSettingsY = 0;
+
+  $: zoomSummaryLabel = (() => {
+    if (videoAspectRatio !== "auto") return videoAspectRatio;
+    if (videoZoomPercent !== 100) return `${videoZoomPercent}%`;
+    if (videoZoomMode === "original") return "100%";
+    if (videoZoomMode === "fill") return "Fill";
+    if (videoZoomMode === "stretch") return "Stretch";
+    if (videoPanscan > 0) return `${Math.round(videoPanscan * 100)}%`;
+    return "Fit";
+  })();
   
   const defaultSubtitleSettings = {
     font: 'Geist',          // 'Geist' (bundled) | 'default' (mpv/system sans-serif)
@@ -239,11 +260,30 @@ import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTV
     return `#${a}${hex.replace(/^#/, '')}`;
   }
 
+  // mpv scales sub-font-size linearly with window height (relative to 720p).
+  // On mobile, portrait height is >2x landscape height, making subtitles tiny
+  // in landscape and huge in portrait. Compensate using min(W, H) / H so
+  // subtitles keep a consistent, readable size across both orientations.
+  function computeEffectiveSubtitleMetrics(s) {
+    if (!isMobile || typeof window === "undefined") {
+      return { fontSize: s.fontSize, marginY: s.windowMargin };
+    }
+    const w = window.innerWidth || 1;
+    const h = window.innerHeight || 1;
+    const minDim = Math.min(w, h);
+    const ratio = minDim / h;
+    const phoneBoost = minDim < 550 ? 1.55 : 1.05;
+    const fontSize = Math.max(14, Math.round(s.fontSize * phoneBoost * ratio));
+    const marginY = Math.max(8, Math.round(s.windowMargin * ratio));
+    return { fontSize, marginY };
+  }
+
   async function applyAllSubtitleSettingsToMpv() {
     const s = subtitleSettings;
+    const { fontSize, marginY } = computeEffectiveSubtitleMetrics(s);
     const cmds = [
       ["sub-font", s.font === 'default' ? 'sans-serif' : s.font],
-      ["sub-font-size", String(s.fontSize)],
+      ["sub-font-size", String(fontSize)],
       ["sub-bold", s.bold ? "yes" : "no"],
       ["sub-color", mpvColor(s.color)],
       // sub-outline-* needs mpv >= 0.36; sub-border-* covers older builds
@@ -257,7 +297,7 @@ import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTV
       // the default "outline-and-shadow" ignores sub-back-color entirely.
       ["sub-border-style", s.backgroundOpacity > 0 ? "background-box" : "outline-and-shadow"],
       ["sub-back-color", mpvColor(s.backgroundColor, s.backgroundOpacity)],
-      ["sub-margin-y", String(s.windowMargin)],
+      ["sub-margin-y", String(marginY)],
       ["sub-ass-override", s.overrideAssStyles ? "force" : "yes"],
     ];
     for (const [name, value] of cmds) {
@@ -1097,6 +1137,7 @@ let currentSkipSection = null;
     showSubtitleSettings = false;
     showStatsSubmenu = false;
     showScalingSubmenu = false;
+    showZoomSubmenu = false;
     showEpisodesPanel = false;
   }
 
@@ -1569,6 +1610,7 @@ let currentSkipSection = null;
       showSubtitleSettings ||
       showStatsSubmenu ||
       showScalingSubmenu ||
+      showZoomSubmenu ||
       showEpisodesPanel
     );
   }
@@ -1581,6 +1623,7 @@ let currentSkipSection = null;
     showSubtitleSettings ||
     showStatsSubmenu ||
     showScalingSubmenu ||
+    showZoomSubmenu ||
     showEpisodesPanel;
 
   $: hasMobileSubmenu =
@@ -1588,7 +1631,8 @@ let currentSkipSection = null;
     (showAudioSubmenu ||
       showSubtitleSubmenu ||
       showSubtitleSettings ||
-      showStatsSubmenu);
+      showStatsSubmenu ||
+      showZoomSubmenu);
 
   function scheduleControlsHide() {
     clearTimeout(controlsTimeout);
@@ -2106,18 +2150,149 @@ let currentSkipSection = null;
     // Video will auto-resume if it was playing
   }
 
+  async function openInVLC() {
+    if (!src) return;
+    try {
+      if (playing) {
+        await invoke("cycle_pause").catch(() => {});
+      }
+      const vlcUrl = `vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(src)}`;
+      await invoke("open_external_url", { url: vlcUrl });
+      closeAllMenus();
+    } catch (error) {
+      console.error("Failed to open in VLC:", error);
+    }
+  }
+
+  async function copyStreamLink() {
+    if (!src) return;
+    try {
+      if (isIOS) {
+        await invoke("copy_to_clipboard", { text: src });
+      }
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(src).catch(() => {});
+      }
+      streamLinkCopied = true;
+      clearTimeout(streamLinkCopiedTimer);
+      streamLinkCopiedTimer = setTimeout(() => {
+        streamLinkCopied = false;
+      }, 2000);
+    } catch (error) {
+      console.error("Failed to copy stream link:", error);
+    }
+  }
+
+  async function applyVideoZoomToMpv() {
+    const unscaled = videoZoomMode === "original" ? "yes" : "no";
+    const keepaspect = videoZoomMode === "stretch" ? "no" : "yes";
+    let panscan = "0";
+    if (videoZoomMode === "fill") {
+      panscan = "1";
+    } else if (videoZoomMode === "fit") {
+      panscan = String(Number(videoPanscan.toFixed(2)));
+    }
+    const aspectOverride = videoAspectRatio === "auto" ? "-1" : videoAspectRatio;
+    const zoomLog2 =
+      videoZoomPercent === 100
+        ? "0"
+        : String(Number(Math.log2(videoZoomPercent / 100).toFixed(4)));
+
+    const opts = [
+      ["video-unscaled", unscaled],
+      ["keepaspect", keepaspect],
+      ["panscan", panscan],
+      ["video-aspect-override", aspectOverride],
+      ["video-zoom", zoomLog2],
+    ];
+    for (const [name, value] of opts) {
+      await invoke("mpv_set_option_string", { name, value }).catch(() => {});
+    }
+  }
+
+  function setVideoZoomMode(mode) {
+    videoZoomMode = mode;
+    if (mode === "fill") {
+      videoPanscan = 1;
+    } else if (mode === "fit") {
+      videoPanscan = 0;
+    } else {
+      videoPanscan = 0;
+      if (mode === "stretch") {
+        videoAspectRatio = "auto";
+      }
+    }
+    videoZoomPercent = 100;
+    applyVideoZoomToMpv();
+  }
+
+  function setVideoAspectRatio(ratio) {
+    videoAspectRatio = ratio;
+    if (videoZoomMode === "stretch" || videoZoomMode === "original") {
+      videoZoomMode = "fit";
+    }
+    applyVideoZoomToMpv();
+  }
+
+  function setVideoPanscan(percent) {
+    const clamped = Math.max(0, Math.min(100, Number(percent) || 0));
+    videoPanscan = clamped / 100;
+    videoZoomMode = clamped >= 100 ? "fill" : "fit";
+    applyVideoZoomToMpv();
+  }
+
+  function setVideoZoomPercent(percent) {
+    const clamped = Math.max(50, Math.min(200, Number(percent) || 100));
+    videoZoomPercent = clamped;
+    if (videoZoomMode === "original") {
+      videoZoomMode = "fit";
+    }
+    applyVideoZoomToMpv();
+  }
+
+  function resetVideoZoom() {
+    videoZoomMode = "fit";
+    videoAspectRatio = "auto";
+    videoPanscan = 0;
+    videoZoomPercent = 100;
+    applyVideoZoomToMpv();
+  }
+
   function togglePlayerMenu() {
     showPlayerMenu = !showPlayerMenu;
     if (showPlayerMenu) showChaptersMenu = false;
     showAudioSubmenu = false;
     showSubtitleSubmenu = false;
+    showSubtitleSettings = false;
     showStatsSubmenu = false;
     showScalingSubmenu = false;
+    showZoomSubmenu = false;
+  }
+
+  function toggleZoomSubmenu(event) {
+    showZoomSubmenu = !showZoomSubmenu;
+    showAudioSubmenu = false;
+    showSubtitleSubmenu = false;
+    showSubtitleSettings = false;
+    showStatsSubmenu = false;
+    showScalingSubmenu = false;
+    if (!showZoomSubmenu) return;
+
+    const buttonRect = event.currentTarget.getBoundingClientRect();
+    zoomSubmenuX = buttonRect.left - 336;
+    zoomSubmenuY = buttonRect.top - 8;
+    setTimeout(() => {
+      if (!zoomSubmenuElement) return;
+      const maxY = window.innerHeight - zoomSubmenuElement.offsetHeight - 20;
+      zoomSubmenuX = buttonRect.left - zoomSubmenuElement.offsetWidth - 16;
+      zoomSubmenuY = Math.max(20, Math.min(buttonRect.top, maxY)) - 8;
+    }, 0);
   }
 
   function toggleStatsSubmenu(event) {
     showStatsSubmenu = !showStatsSubmenu;
     showScalingSubmenu = false;
+    showZoomSubmenu = false;
     showAudioSubmenu = false;
     showSubtitleSubmenu = false;
     showSubtitleSettings = false;
@@ -2141,6 +2316,7 @@ let currentSkipSection = null;
     showSubtitleSubmenu = false;
     showStatsSubmenu = false;
     showScalingSubmenu = false;
+    showZoomSubmenu = false;
     
     if (showAudioSubmenu) {
       const button = event.currentTarget;
@@ -2176,6 +2352,7 @@ let currentSkipSection = null;
     showAudioSubmenu = false;
     showStatsSubmenu = false;
     showScalingSubmenu = false;
+    showZoomSubmenu = false;
     showSubtitleSettings = false;
     
     if (showSubtitleSubmenu) {
@@ -2726,6 +2903,13 @@ let currentSkipSection = null;
     }
   }
 
+  function handleMobileSubtitleResize() {
+    clearTimeout(subtitleResizeTimer);
+    subtitleResizeTimer = setTimeout(() => {
+      applyAllSubtitleSettingsToMpv();
+    }, 150);
+  }
+
   onMount(async () => {
     console.log("VideoPlayer mounted");
     if (isIOS) {
@@ -2750,6 +2934,9 @@ let currentSkipSection = null;
     if (!isMobile) {
       const appWindow = getCurrentWindow();
       mpvUnlisteners.push(await appWindow.listen("tauri://resize", syncFullscreenState));
+    } else {
+      window.addEventListener("resize", handleMobileSubtitleResize);
+      window.addEventListener("orientationchange", handleMobileSubtitleResize);
     }
     window.addEventListener("mousemove", handleDrag);
     window.addEventListener("mouseup", stopDrag);
@@ -2919,8 +3106,15 @@ let currentSkipSection = null;
     window.removeEventListener("mouseup", stopDrag);
     window.removeEventListener("keydown", handleKeyPress);
     window.removeEventListener("click", handleGlobalClick);
+    if (isMobile) {
+      window.removeEventListener("resize", handleMobileSubtitleResize);
+      window.removeEventListener("orientationchange", handleMobileSubtitleResize);
+    }
     clearTimeout(controlsTimeout);
     clearTimeout(indicatorTimeout);
+    clearTimeout(streamLinkCopiedTimer);
+    clearTimeout(subtitleResizeTimer);
+    resetVideoZoom();
     // Remove mpv event listeners
     for (const unlisten of mpvUnlisteners) unlisten();
     mpvUnlisteners = [];
@@ -3341,6 +3535,22 @@ let currentSkipSection = null;
               </button>
             {/if}
 
+            <!-- Zoom & Aspect Submenu -->
+            <div class="submenu-container">
+              <button
+                class="player-track-option menu-item submenu-trigger"
+                on:click|stopPropagation={toggleZoomSubmenu}
+              >
+                <span class="player-track-info">
+                  <i class="ri-aspect-ratio-line"></i> Zoom & Aspect
+                </span>
+                <span class="scaling-value">
+                  <span class="menu-speed-value">{zoomSummaryLabel}</span>
+                  <i class="ri-arrow-right-s-line"></i>
+                </span>
+              </button>
+            </div>
+
             <!-- Chapter options -->
             {#if chapters && chapters.length > 0}
               <button class="player-track-option menu-item" on:click={toggleHideChapters}>
@@ -3352,13 +3562,35 @@ let currentSkipSection = null;
             {/if}
 
             <!-- Actions -->
-            {#if !isMobile}
+            {#if isIOS && src}
+              <button
+                class="player-track-option menu-item"
+                on:click|stopPropagation={openInVLC}
+              >
+                <span class="player-track-info">
+                  <i class="ri-external-link-line"></i> Open in VLC
+                </span>
+              </button>
+            {:else if !isMobile}
               <button
                 class="player-track-option menu-item"
                 on:click={openInExternalPlayer}
               >
                 <span class="player-track-info">
                   <i class="ri-external-link-line"></i> Open in external player
+                </span>
+              </button>
+            {/if}
+
+            {#if src}
+              <button
+                class="player-track-option menu-item"
+                class:copied-feedback={streamLinkCopied}
+                on:click|stopPropagation={copyStreamLink}
+              >
+                <span class="player-track-info">
+                  <i class={streamLinkCopied ? "ri-check-line" : "ri-link"}></i>
+                  {streamLinkCopied ? "Link copied!" : "Copy stream link"}
                 </span>
               </button>
             {/if}
@@ -3374,6 +3606,115 @@ let currentSkipSection = null;
                 <i class="ri-arrow-right-s-line"></i>
               </button>
             {/if}
+          </div>
+        {/if}
+
+        <!-- Zoom & Aspect Submenu (floating) -->
+        {#if showZoomSubmenu}
+          <div class="submenu zoom-submenu" style="left: {zoomSubmenuX}px; top: {zoomSubmenuY}px;" bind:this={zoomSubmenuElement} out:fly={submenuOut}>
+            {#if pipMode || isMobile}
+              <button class="submenu-back" on:click|stopPropagation={() => (showZoomSubmenu = false)}>
+                <i class="ri-arrow-left-s-line"></i> Zoom & Aspect
+              </button>
+            {/if}
+
+            <div class="zoom-section">
+              <div class="zoom-section-header">
+                <span>Mode</span>
+              </div>
+              <div class="zoom-mode-grid">
+                <button
+                  type="button"
+                  class="zoom-choice-btn"
+                  class:active={videoZoomMode === "fit" && videoPanscan === 0}
+                  on:click|stopPropagation={() => setVideoZoomMode("fit")}
+                >
+                  Fit
+                </button>
+                <button
+                  type="button"
+                  class="zoom-choice-btn"
+                  class:active={videoZoomMode === "original"}
+                  on:click|stopPropagation={() => setVideoZoomMode("original")}
+                >
+                  Original (100%)
+                </button>
+                <button
+                  type="button"
+                  class="zoom-choice-btn"
+                  class:active={videoZoomMode === "fill"}
+                  on:click|stopPropagation={() => setVideoZoomMode("fill")}
+                >
+                  Fill / Crop
+                </button>
+                <button
+                  type="button"
+                  class="zoom-choice-btn"
+                  class:active={videoZoomMode === "stretch"}
+                  on:click|stopPropagation={() => setVideoZoomMode("stretch")}
+                >
+                  Stretch
+                </button>
+              </div>
+            </div>
+
+            <div class="zoom-section">
+              <div class="zoom-section-header">
+                <span>Aspect Ratio</span>
+              </div>
+              <div class="zoom-pill-row">
+                {#each ["auto", "16:9", "4:3", "21:9"] as ratio}
+                  <button
+                    type="button"
+                    class="zoom-choice-btn"
+                    class:active={videoAspectRatio === ratio}
+                    on:click|stopPropagation={() => setVideoAspectRatio(ratio)}
+                  >
+                    {ratio === "auto" ? "Auto" : ratio}
+                  </button>
+                {/each}
+              </div>
+            </div>
+
+            <div class="zoom-section">
+              <div class="zoom-section-header">
+                <span>Pan & Scan</span>
+                <span class="zoom-section-val">{Math.round(videoPanscan * 100)}%</span>
+              </div>
+              <input
+                type="range"
+                class="speed-slider"
+                min="0"
+                max="100"
+                step="5"
+                value={Math.round(videoPanscan * 100)}
+                on:input={(e) => setVideoPanscan(e.target.value)}
+              />
+            </div>
+
+            <div class="zoom-section">
+              <div class="zoom-section-header">
+                <span>Custom Zoom</span>
+                <span class="zoom-section-val">{videoZoomPercent}%</span>
+              </div>
+              <input
+                type="range"
+                class="speed-slider"
+                min="50"
+                max="200"
+                step="5"
+                value={videoZoomPercent}
+                on:input={(e) => setVideoZoomPercent(e.target.value)}
+              />
+            </div>
+
+            <button
+              type="button"
+              class="zoom-reset-btn"
+              on:click|stopPropagation={resetVideoZoom}
+            >
+              <i class="ri-refresh-line"></i> Reset
+            </button>
           </div>
         {/if}
 
@@ -3614,7 +3955,7 @@ let currentSkipSection = null;
               <div class="settings-preview-sub" style="bottom: {6 + subtitleSettings.windowMargin * 0.2}px;">
                 <span class="settings-preview-line" style="
                   font-family: {previewFontFamily};
-                  font-size: {Math.max(11, Math.round(subtitleSettings.fontSize * 0.75))}px;
+                  font-size: {Math.min(28, Math.max(11, Math.round(subtitleSettings.fontSize * 0.55)))}px;
                   font-weight: {subtitleSettings.bold ? 700 : 400};
                   color: {subtitleSettings.color};
                   text-shadow: {previewTextShadow};
@@ -3666,7 +4007,7 @@ let currentSkipSection = null;
                 <div class="settings-controls">
                   <button class="settings-btn" on:click|stopPropagation={() => updateSubtitleSettings('fontSize', Math.max(12, subtitleSettings.fontSize - 2))}>-</button>
                   <span class="settings-value">{subtitleSettings.fontSize}px</span>
-                  <button class="settings-btn" on:click|stopPropagation={() => updateSubtitleSettings('fontSize', Math.min(48, subtitleSettings.fontSize + 2))}>+</button>
+                  <button class="settings-btn" on:click|stopPropagation={() => updateSubtitleSettings('fontSize', Math.min(96, subtitleSettings.fontSize + 2))}>+</button>
                 </div>
                 <button class="settings-reset-btn" title="Reset" on:click|stopPropagation={() => resetSubtitleSetting('fontSize')}>
                   <i class="ri-refresh-line"></i>

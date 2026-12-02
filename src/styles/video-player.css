@@ -3110,9 +3110,117 @@ html.mobile .submenu:not(.scaling-dropdown) {
 }
 
 html.mobile .settings-submenu,
-html.mobile .stats-submenu {
+html.mobile .stats-submenu,
+html.mobile .zoom-submenu {
     z-index: 1004;
     width: min(340px, calc(100vw - 24px - var(--safe-left) - var(--safe-right)));
+}
+
+.zoom-submenu {
+    width: 320px;
+    padding: 12px;
+}
+
+.zoom-section {
+    margin-bottom: 12px;
+}
+
+.zoom-section:last-child {
+    margin-bottom: 0;
+}
+
+.zoom-section-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 6px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+}
+
+.zoom-section-val {
+    font-family: 'Geist Mono Variable', monospace;
+    font-size: 11px;
+    color: var(--text-primary);
+    text-transform: none;
+    letter-spacing: 0;
+}
+
+.zoom-mode-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+}
+
+.zoom-pill-row {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+}
+
+.zoom-choice-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 8px 8px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    font-family: inherit;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    white-space: nowrap;
+}
+
+.zoom-choice-btn:hover {
+    background: rgba(255, 255, 255, 0.09);
+    color: var(--text-primary);
+}
+
+.zoom-choice-btn.active {
+    background: color-mix(in srgb, var(--accent-color) 20%, transparent);
+    border-color: color-mix(in srgb, var(--accent-color) 65%, transparent);
+    color: var(--text-primary);
+}
+
+.zoom-reset-btn {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    font-family: inherit;
+    cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease;
+}
+
+.zoom-reset-btn:hover {
+    background: rgba(255, 255, 255, 0.1);
+    color: var(--text-primary);
+}
+
+.menu-item .ri-link,
+.menu-item .ri-check-line {
+    margin-right: 8px;
+    font-size: 16px;
+}
+
+.menu-item.copied-feedback {
+    color: #6bdb8f;
 }
 
 html.mobile .mobile-submenu-behind {

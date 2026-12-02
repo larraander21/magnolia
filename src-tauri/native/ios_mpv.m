@@ -986,3 +986,16 @@ void magnolia_ios_free_str(char *ptr) {
     free(ptr);
 }
 
+void magnolia_ios_copy_text(const char *text_str) {
+    if (!text_str) {
+        return;
+    }
+    NSString *nsStr = [NSString stringWithUTF8String:text_str];
+    if (!nsStr) {
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [UIPasteboard generalPasteboard].string = nsStr;
+    });
+}
+
