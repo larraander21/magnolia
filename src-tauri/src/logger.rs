@@ -17,6 +17,20 @@ pub struct BackendWriter;
 impl Write for BackendWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let _ = io::stdout().write_all(buf);
+        #[cfg(target_os = "android")]
+        if let Ok(text) = std::str::from_utf8(buf) {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                if let Ok(c_msg) = std::ffi::CString::new(trimmed.replace('\0', " ")) {
+                    let is_err = if trimmed.contains("ERROR") || trimmed.contains("panic:") {
+                        1
+                    } else {
+                        0
+                    };
+                    unsafe { crate::mpv::ffi::magnolia_android_log(is_err, c_msg.as_ptr()) };
+                }
+            }
+        }
         if let Some(sink) = BACKEND_SINK.get() {
             if let Ok(mut guard) = sink.lock() {
                 if let Some(file) = guard.as_mut() {
@@ -106,7 +120,7 @@ impl Logger {
         *backend_file = Some(file);
         drop(backend_file);
 
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "android"))]
         let _ = BACKEND_SINK.set(Arc::clone(&self.backend_log_file));
 
         println!("started new backend log session: {}", log_path.display());

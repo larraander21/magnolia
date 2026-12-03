@@ -2,8 +2,9 @@ use anyhow::{Context, Result};
 use librqbit::storage::middleware::write_through_cache::WriteThroughCacheStorageFactory;
 use librqbit::storage::{StorageFactoryExt, filesystem::FilesystemStorageFactory};
 use librqbit::{
-    AddTorrent, AddTorrentOptions, AddTorrentResponse, ConnectionOptions, ListenerMode, ListenerOptions,
-    PeerConnectionOptions, Session, SessionOptions, ValidatedTorrentMetaV1Info, api::TorrentIdOrHash,
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, ConnectionOptions, DhtSessionConfig,
+    ListenerMode, ListenerOptions, PeerConnectionOptions, Session, SessionOptions,
+    ValidatedTorrentMetaV1Info, api::TorrentIdOrHash,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -573,12 +574,30 @@ impl TorrentManager {
             return Err(e.into());
         }
 
+        let dht_path = if cfg!(any(target_os = "android", target_os = "ios")) {
+            Some(download_dir.join("dht.json"))
+        } else {
+            librqbit::dht::PersistentDht::default_persistence_filename().ok()
+        };
+
+        let storage_cache_bytes: usize = if cfg!(any(target_os = "android", target_os = "ios")) {
+            32 * 1024 * 1024
+        } else {
+            128 * 1024 * 1024
+        };
+        let worker_threads: usize = if cfg!(any(target_os = "android", target_os = "ios")) {
+            4
+        } else {
+            16
+        };
+
         // No session persistence: librqbit would otherwise re-add every torrent
         // from previous runs *inside* Session::new (blocking app launch), and dev
         // runs that never exit cleanly accumulate torrents there forever. Nothing
         // torrent-related should initialize at startup — torrents are only added
         // when the user actually streams one.
-        let session_options = || SessionOptions {
+        let build_options = |dht: Option<DhtSessionConfig>, with_listener: bool, ipv4_only: bool, disable_lsd: bool| SessionOptions {
+            dht,
             // librqbit's default peer connect timeout is 10s; dead peers from DHT are
             // common, so churn through them quickly to find live ones sooner.
             connect: Some(ConnectionOptions {
@@ -591,11 +610,11 @@ impl TorrentManager {
             }),
             // librqbit 9 holds a blocking-pool permit for every open stream, and the
             // prefetch reads, the player's http ranges and disk writes share that pool
-            runtime_worker_threads: Some(16),
+            runtime_worker_threads: Some(worker_threads),
             // keep recently written pieces in memory so the stream reads them back
             // without touching disk (librqbit 9 dropped its deferred write queue)
             default_storage_factory: Some(
-                WriteThroughCacheStorageFactory::new(128 * 1024 * 1024, FilesystemStorageFactory::default()).boxed(),
+                WriteThroughCacheStorageFactory::new(storage_cache_bytes, FilesystemStorageFactory::default()).boxed(),
             ),
             trackers: DEFAULT_TRACKERS
                 .iter()
@@ -603,16 +622,38 @@ impl TorrentManager {
                 .collect(),
             // without a listener only peers we can dial over tcp are reachable. most of a swarm
             // sits behind nat, so peers need to reach us (announced port, upnp) and we need utp
-            listen: Some(ListenerOptions {
-                mode: ListenerMode::TcpAndUtp,
-                enable_upnp_port_forwarding: true,
-                ..Default::default()
-            }),
+            listen: if with_listener {
+                Some(ListenerOptions {
+                    mode: ListenerMode::TcpAndUtp,
+                    enable_upnp_port_forwarding: !cfg!(target_os = "android"),
+                    ..Default::default()
+                })
+            } else {
+                None
+            },
+            ipv4_only,
+            disable_local_service_discovery: disable_lsd,
             ..Default::default()
         };
 
+        let persistent_dht = || {
+            let persistence = dht_path.clone().map(|p| librqbit::dht::DhtPersistenceConfig {
+                dump_interval: None,
+                config_filename: Some(p),
+            });
+            Some(DhtSessionConfig {
+                bootstrap_addrs: None,
+                port: None,
+                persistence,
+            })
+        };
+
+        let primary_ipv4_only = cfg!(target_os = "android");
         println!("creating librqbit session...");
-        let session = match Session::new_with_opts(download_dir.clone(), session_options()).await {
+        let session = match Session::new_with_opts(
+            download_dir.clone(),
+            build_options(persistent_dht(), true, primary_ipv4_only, false),
+        ).await {
             Ok(s) => {
                 println!("librqbit session created successfully");
                 s
@@ -623,25 +664,42 @@ impl TorrentManager {
                 // Hyper-V/WSL2/WinNAT), the bind fails and the whole app would crash.
                 // Drop the stale state so librqbit picks a fresh port, then retry.
                 eprintln!("failed to create librqbit session: {}", e);
-                if let Ok(dht_path) = librqbit::dht::PersistentDht::default_persistence_filename() {
-                    match std::fs::remove_file(&dht_path) {
-                        Ok(_) => println!("removed stale DHT state: {}", dht_path.display()),
+                if let Some(ref path) = dht_path {
+                    match std::fs::remove_file(path) {
+                        Ok(_) => println!("removed stale DHT state: {}", path.display()),
                         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
                         Err(err) => eprintln!(
                             "failed to remove stale DHT state {}: {}",
-                            dht_path.display(),
+                            path.display(),
                             err
                         ),
                     }
                 }
-                match Session::new_with_opts(download_dir.clone(), session_options()).await {
+                match Session::new_with_opts(
+                    download_dir.clone(),
+                    build_options(
+                        Some(DhtSessionConfig {
+                            bootstrap_addrs: None,
+                            port: None,
+                            persistence: None,
+                        }),
+                        false,
+                        true,
+                        true,
+                    ),
+                ).await {
                     Ok(s) => {
-                        println!("librqbit session created successfully (fresh DHT)");
+                        println!("librqbit session created successfully (fallback non-persistent DHT)");
                         s
                     }
                     Err(e2) => {
-                        eprintln!("failed to create librqbit session with fresh DHT: {}", e2);
-                        return Err(anyhow::anyhow!("Failed to create librqbit session: {}", e2));
+                        eprintln!("failed to create librqbit session with fallback DHT: {}", e2);
+                        Session::new_with_opts(
+                            download_dir.clone(),
+                            build_options(None, false, true, true),
+                        )
+                        .await
+                        .map_err(|e3| anyhow::anyhow!("Failed to create librqbit session: {}", e3))?
                     }
                 }
             }

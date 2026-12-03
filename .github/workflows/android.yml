@@ -35,7 +35,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
 
       - name: Instalar dependencias Node
         run: npm install
@@ -88,10 +88,10 @@ jobs:
           }
           EOF
 
-      - name: Descargar libmpv precompilado para Android (arm64-v8a y armeabi-v7a)
+      - name: Descargar libmpv precompilado para Android (arm64-v8a, armeabi-v7a y x86_64)
         run: |
-          mkdir -p src-tauri/libs/android-mpv/arm64-v8a src-tauri/libs/android-mpv/armeabi-v7a
-          for ABI in arm64-v8a armeabi-v7a; do
+          mkdir -p src-tauri/libs/android-mpv/arm64-v8a src-tauri/libs/android-mpv/armeabi-v7a src-tauri/libs/android-mpv/x86_64
+          for ABI in arm64-v8a armeabi-v7a x86_64; do
             JAR="/tmp/full-${ABI}.jar"
             curl -fsSL "https://github.com/media-kit/libmpv-android-video-build/releases/download/v1.1.11/full-${ABI}.jar" -o "$JAR"
             unzip -oj "$JAR" "lib/${ABI}/libmpv.so" -d "src-tauri/libs/android-mpv/${ABI}"
@@ -104,8 +104,8 @@ jobs:
       - name: Configurar proyecto Android (libmpv, TV Leanback, Keep Alive, TLS)
         run: python3 src-tauri/android-src/configure_android.py
 
-      - name: Compilar APK universal (Android y Android TV)
-        run: npx tauri android build --apk --target aarch64 armv7 --ci
+      - name: Compilar APK universal (Android, Android TV, Fire TV y BlueStacks)
+        run: npx tauri android build --apk --target aarch64 armv7 x86_64 --ci
 
       - name: Firmar y verificar APK
         run: |
@@ -144,7 +144,7 @@ jobs:
           unzip -l out/magnolia-android-universal.apk | grep "\.so$"
           LLVM_NM="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
           if [ ! -x "$LLVM_NM" ]; then LLVM_NM="nm"; fi
-          for ABI in arm64-v8a armeabi-v7a; do
+          for ABI in arm64-v8a armeabi-v7a x86_64; do
             rm -rf /tmp/apk_check && mkdir -p /tmp/apk_check
             unzip -oj out/magnolia-android-universal.apk "lib/${ABI}/libmagnolia_tauri_app_lib.so" -d /tmp/apk_check
             echo "=== JNI exports (${ABI}) ==="

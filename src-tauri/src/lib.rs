@@ -871,6 +871,10 @@ pub fn run() {
     let default_panic_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let backtrace = std::backtrace::Backtrace::force_capture();
+        #[cfg(target_os = "android")]
+        if let Ok(c_msg) = std::ffi::CString::new(format!("PANIC: {}\n{}", info, backtrace).replace('\0', " ")) {
+            unsafe { crate::mpv::ffi::magnolia_android_log(1, c_msg.as_ptr()) };
+        }
         tracing::error!("panic: {}\n{}", info, backtrace);
         default_panic_hook(info);
     }));

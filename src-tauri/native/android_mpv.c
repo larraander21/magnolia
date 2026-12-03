@@ -73,7 +73,6 @@ static void bind_surface_to_mpv_locked(void) {
     if (rc < 0) {
         LOGE("mpv_set_option(wid) failed: %d", rc);
     }
-    mpv_set_option_string(g_mpv_ctx, "force-window", "yes");
     if (g_surface_w > 0 && g_surface_h > 0) {
         char size_buf[64];
         snprintf(size_buf, sizeof(size_buf), "%dx%d", g_surface_w, g_surface_h);
@@ -400,3 +399,15 @@ char *magnolia_android_stage_content_uri(const char *uri_str) {
 void magnolia_android_free_str(char *ptr) {
     free(ptr);
 }
+
+void magnolia_android_log(int is_error, const char *msg) {
+    if (!msg) {
+        return;
+    }
+    __android_log_write(
+        is_error ? ANDROID_LOG_ERROR : ANDROID_LOG_INFO,
+        "MagnoliaRust",
+        msg
+    );
+}
+

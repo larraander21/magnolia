@@ -421,6 +421,7 @@ unsafe extern "C" {
     pub(crate) fn magnolia_android_free_str(ptr: *mut c_char);
     pub(crate) fn magnolia_android_is_tv() -> c_int;
     pub(crate) fn magnolia_android_exit_app();
+    pub(crate) fn magnolia_android_log(is_error: c_int, msg: *const c_char);
 
     fn magnolia_android_jni_init_bridge(env: *mut c_void, cls: *mut c_void, is_tv: u8);
     fn magnolia_android_jni_attach_surface(

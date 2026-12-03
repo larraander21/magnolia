@@ -80,3 +80,5 @@ librqbit = { path = "vendor/librqbit" }
 
 [dev-dependencies]
 
+[profile.release]
+strip = "symbols"
