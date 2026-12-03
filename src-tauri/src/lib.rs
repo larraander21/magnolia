@@ -1012,6 +1012,23 @@ pub fn run() {
                 std::fs::create_dir_all(&app_data_dir).expect("failed to create app data dir");
             }
 
+            // Android has no TMPDIR, so std::env::temp_dir() resolves to /data/local/tmp,
+            // which apps can't write. Downloaded subtitles (OpenSubtitles, extensions) and
+            // imported packs go through temp_dir(), so point it at the app's cache dir.
+            #[cfg(target_os = "android")]
+            {
+                let tmp = app_handle
+                    .path()
+                    .app_cache_dir()
+                    .unwrap_or_else(|_| app_data_dir.join("cache"))
+                    .join("tmp");
+                let _ = std::fs::create_dir_all(&tmp);
+                #[allow(unused_unsafe)]
+                unsafe {
+                    std::env::set_var("TMPDIR", &tmp);
+                }
+            }
+
             let logger = Logger::new(&app_handle)
                 .expect("failed to create logger");
             app.manage(logger);
@@ -1281,6 +1298,7 @@ pub fn run() {
             commands::library::get_all_cache_metadata,
             commands::subtitles::fetch_subtitles,
             commands::subtitles::download_subtitle,
+            commands::subtitles::read_subtitle_text,
             commands::subtitles::import_subtitle_pack,
             commands::subtitles::get_subtitle_pack_for_episode,
             commands::subtitles::get_subtitle_pack_coverage,

@@ -21,7 +21,7 @@
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { invoke } from "@tauri-apps/api/core";
   import { setupLogging } from "./lib/consoleLogger.js";
-  import { isLinux, isMacOS, isAndroid, isMobile } from "./lib/utils/platform.js";
+  import { isLinux, isMacOS, isIOS, isAndroid, isAndroidTV, isMobile } from "./lib/utils/platform.js";
   import { scrollHoverGuard } from "./lib/utils/scrollHoverGuard.js";
   import { HOME_ROWS } from "./lib/browseLists.js";
   
@@ -303,12 +303,22 @@
     selectedMedia = media;
   }
 
+  function scheduleMobileExitWipe() {
+    if (!(isIOS || isAndroid)) return;
+    setTimeout(() => {
+      if (!showVideoPlayer) {
+        invoke("wipe_all_torrent_files").catch(() => {});
+      }
+    }, 180);
+  }
+
   // props stay set on close: the player reads them live, both right after
   // dispatching close (to open the next episode) and in its final save
   function closeVideoPlayer() {
     pipMode = false;
     showVideoPlayer = false;
     clearAutoPlay();
+    scheduleMobileExitWipe();
   }
 
   function backFromVideoPlayer() {
@@ -316,6 +326,7 @@
     pipMode = false;
     showVideoPlayer = false;
     clearAutoPlay();
+    scheduleMobileExitWipe();
     // selectedMedia should still be set, so it will show the detail page
   }
 
@@ -392,7 +403,11 @@
     />
   {/if}
 
-  <div class="titlebar-wrapper" class:hidden={showVideoPlayer && (isMobile || isAndroid || pipMode || !videoControlsVisible)}>
+  <div
+    class="titlebar-wrapper"
+    class:hidden={(showVideoPlayer && (isMobile || isAndroid || pipMode || !videoControlsVisible)) ||
+      (isAndroidTV && Boolean(selectedMedia || viewAllData) && !searchActive && !settingsActive)}
+  >
     <TitleBar 
       bind:searchActive 
       bind:settingsActive

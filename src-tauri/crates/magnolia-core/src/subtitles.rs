@@ -143,16 +143,99 @@ fn extension_from_name(name: &str) -> Option<&'static str> {
     }
 }
 
+pub fn normalize_subtitle_bytes_to_utf8(bytes: &[u8]) -> Vec<u8> {
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        if let Ok(s) = std::str::from_utf8(&bytes[3..]) {
+            return s.as_bytes().to_vec();
+        }
+    }
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        let (cow, _, _) = encoding_rs::UTF_16LE.decode(&bytes[2..]);
+        return cow.into_owned().into_bytes();
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        let (cow, _, _) = encoding_rs::UTF_16BE.decode(&bytes[2..]);
+        return cow.into_owned().into_bytes();
+    }
+    if std::str::from_utf8(bytes).is_ok() {
+        return bytes.to_vec();
+    }
+    // OpenSubtitles very frequently serves Spanish / Western European .srt files in
+    // Windows-1252 / ISO-8859-1; libmpv on Android lacks uchardet and drops invalid UTF-8 lines.
+    let (cow, _, _) = encoding_rs::WINDOWS_1252.decode(bytes);
+    cow.into_owned().into_bytes()
+}
+
+fn clean_old_temp_subtitles(dir: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let cutoff = std::time::Duration::from_secs(6 * 3600);
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_temp_sub = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("magnolia_sub_"));
+        if !is_temp_sub {
+            continue;
+        }
+        if let Ok(meta) = entry.metadata() {
+            if let Ok(modified) = meta.modified() {
+                if modified.elapsed().unwrap_or_default() > cutoff {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+        }
+    }
+}
+
 pub async fn download_subtitle(url: String) -> Result<String, String> {
-    let bytes = reqwest::get(&url)
+    download_subtitle_to(url, None).await
+}
+
+pub async fn download_subtitle_to(
+    url: String,
+    preferred_dir: Option<std::path::PathBuf>,
+) -> Result<String, String> {
+    let client = reqwest::Client::builder()
+        .user_agent("Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Magnolia/1.0")
+        .timeout(std::time::Duration::from_secs(25))
+        .build()
+        .map_err(|e| format!("HTTP client error: {}", e))?;
+
+    let response = client
+        .get(&url)
+        .header(
+            reqwest::header::ACCEPT,
+            "application/x-subrip, text/vtt, text/plain, application/zip, application/gzip, */*",
+        )
+        .send()
         .await
-        .map_err(|e| format!("Download failed: {}", e))?
+        .map_err(|e| format!("Download failed: {}", e))?;
+
+    let status = response.status();
+    if !status.is_success() {
+        return Err(format!("Subtitle server returned HTTP {}", status));
+    }
+
+    let content_disposition = response
+        .headers()
+        .get(reqwest::header::CONTENT_DISPOSITION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+
+    let bytes = response
         .bytes()
         .await
         .map_err(|e| format!("Read failed: {}", e))?;
 
     let mut subtitle_content: Option<Vec<u8>> = None;
-    let mut subtitle_ext = "srt".to_string();
+    let mut subtitle_ext = extension_from_name(&content_disposition)
+        .or_else(|| extension_from_name(&url))
+        .unwrap_or("srt")
+        .to_string();
 
     if bytes.starts_with(b"PK") {
         // ZIP archive — extract the first subtitle file inside
@@ -164,7 +247,10 @@ pub async fn download_subtitle(url: String) -> Result<String, String> {
             let mut file = archive
                 .by_index(i)
                 .map_err(|e| format!("ZIP read failed: {}", e))?;
-            let name = file.name().map_err(|e| format!("ZIP read failed: {}", e))?.to_string();
+            let name = file
+                .name()
+                .map_err(|e| format!("ZIP read failed: {}", e))?
+                .to_string();
             if let Some(ext) = extension_from_name(&name) {
                 subtitle_ext = ext.to_string();
                 let mut content = Vec::new();
@@ -174,21 +260,75 @@ pub async fn download_subtitle(url: String) -> Result<String, String> {
                 break;
             }
         }
+    } else if bytes.starts_with(&[0x1f, 0x8b]) {
+        // GZIP archive — OpenSubtitles download endpoints commonly serve raw .gz streams
+        let mut decoder = flate2::read::GzDecoder::new(&bytes[..]);
+        let mut content = Vec::new();
+        decoder
+            .read_to_end(&mut content)
+            .map_err(|e| format!("GZIP decompress failed: {}", e))?;
+        let url_without_gz = url
+            .split('?')
+            .next()
+            .unwrap_or(&url)
+            .trim_end_matches(".gz");
+        if let Some(ext) = extension_from_name(url_without_gz) {
+            subtitle_ext = ext.to_string();
+        }
+        subtitle_content = Some(content);
     } else {
-        // Raw subtitle file (extension subtitle sources may link directly)
-        subtitle_ext = extension_from_name(&url).unwrap_or("srt").to_string();
+        // Raw subtitle file (OpenSubtitles / Stremio / extension subtitle sources)
         subtitle_content = Some(bytes.to_vec());
     }
 
-    let content = subtitle_content
-        .ok_or_else(|| "No subtitle file found in ZIP archive".to_string())?;
+    let raw_content =
+        subtitle_content.ok_or_else(|| "No subtitle file found in archive".to_string())?;
+    let content = normalize_subtitle_bytes_to_utf8(&raw_content);
+
+    // Guard against HTML rate-limit / Cloudflare pages returned with 200 OK
+    let head_ascii = String::from_utf8_lossy(&content[..content.len().min(256)]).to_lowercase();
+    let trimmed = head_ascii.trim_start();
+    if trimmed.starts_with("<!doctype html") || trimmed.starts_with("<html") {
+        return Err("Subtitle URL returned an HTML page instead of a subtitle file".to_string());
+    }
+    if trimmed.starts_with("webvtt") {
+        subtitle_ext = "vtt".to_string();
+    } else if trimmed.contains("[script info]") && subtitle_ext == "srt" {
+        subtitle_ext = "ass".to_string();
+    }
+
+    let target_dir = preferred_dir
+        .map(|d| d.join("subtitles_tmp"))
+        .unwrap_or_else(std::env::temp_dir);
+    let _ = std::fs::create_dir_all(&target_dir);
+    clean_old_temp_subtitles(&target_dir);
 
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis();
-    let path = std::env::temp_dir().join(format!("magnolia_sub_{}.{}", ts, subtitle_ext));
-    std::fs::write(&path, &content).map_err(|e| format!("Write temp failed: {}", e))?;
+    let path = target_dir.join(format!("magnolia_sub_{}.{}", ts, subtitle_ext));
+    std::fs::write(&path, &content).map_err(|e| format!("Write temp failed ({:?}): {}", path, e))?;
 
     Ok(path.to_string_lossy().to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_subtitle_bytes_to_utf8;
+
+    #[test]
+    fn test_windows_1252_spanish_subtitle_decoded_to_utf8() {
+        // "¡Hola, señor! ¿Dónde está?" in Windows-1252 / ISO-8859-1
+        let latin1: &[u8] = &[
+            0xA1, b'H', b'o', b'l', b'a', b',', b' ', b's', b'e', 0xF1, b'o', b'r', b'!', b' ',
+            0xBF, b'D', 0xF3, b'n', b'd', b'e', b' ', b'e', b's', b't', 0xE1, b'?',
+        ];
+        let utf8 = normalize_subtitle_bytes_to_utf8(latin1);
+        assert_eq!(
+            std::str::from_utf8(&utf8).unwrap(),
+            "¡Hola, señor! ¿Dónde está?"
+        );
+    }
+}
+

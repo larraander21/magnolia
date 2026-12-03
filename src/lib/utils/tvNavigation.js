@@ -42,8 +42,8 @@ const MODAL_SCOPE_SELECTORS = [
   ".torrent-manager-modal",
   ".modal-content",
   ".settings-panel",
-  ".search-wrapper.expanded",
   ".video-player",
+  ".search-wrapper.expanded",
   ".detail-overlay",
   ".view-all-overlay",
 ];
@@ -51,7 +51,7 @@ const MODAL_SCOPE_SELECTORS = [
 // Hover-only overlay buttons and decorative/window chrome that should NOT steal TV focus
 // (pressing Select on a tile opens MediaDetail with big TV actions; Back returns Home on TV).
 const TV_SKIP_SELECTOR =
-  ".logo-btn, .tile .tile-icon, .tile .tile-play, .carousel-arrow, .window-controls button";
+  ".logo-btn, .search-clear-btn, .recommendations-indicators .indicator, .tile .tile-icon, .tile .tile-play, .carousel-arrow, .window-controls button";
 
 function isElementVisible(el) {
   if (!el || !el.isConnected) return false;
@@ -283,7 +283,10 @@ function findNextFocusable(current, dir, candidates) {
       return scoreCandidates(current, dir, titlebarPool, curRect, curCx, curCy, vw);
     }
     if (dir === "ArrowDown") {
-      return scoreCandidates(current, dir, contentPool, curRect, curCx, curCy, vw);
+      return (
+        scoreCandidates(current, dir, contentPool, curRect, curCx, curCy, vw) ||
+        pickPreferredInitialElement(document.getElementById("app") || document.body, contentPool)
+      );
     }
     return null;
   }
@@ -294,9 +297,15 @@ function findNextFocusable(current, dir, candidates) {
   }
 
   // On ArrowUp from page content: always move to page content above first;
-  // only jump up into the top .titlebar (Search / Settings) once at the very top row.
+  // only jump up into the top .titlebar (Search / Settings) once scrolled to the very top.
   const aboveInContent = scoreCandidates(current, dir, contentPool, curRect, curCx, curCy, vw);
   if (aboveInContent) return aboveInContent;
+
+  const mainContent = document.getElementById("main-content");
+  if (mainContent && mainContent.scrollTop > 32) {
+    mainContent.scrollTo({ top: 0, behavior: "smooth" });
+    return null;
+  }
   return scoreCandidates(current, dir, titlebarPool, curRect, curCx, curCy, vw);
 }
 
@@ -322,6 +331,16 @@ function applyNativeTextSubmit(text) {
 
   el.dispatchEvent(new Event("input", { bubbles: true }));
   el.dispatchEvent(new Event("change", { bubbles: true }));
+
+  if (el.matches?.(".search-input") && String(text || "").trim().length === 0) {
+    try {
+      el.blur();
+    } catch {
+      // ignore
+    }
+    focusFirstInActiveScope(true);
+    return;
+  }
   focusElement(el, { instant: true });
 }
 

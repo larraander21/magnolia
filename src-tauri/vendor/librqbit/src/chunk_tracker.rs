@@ -417,6 +417,38 @@ impl ChunkTracker {
         self.per_file_bytes[file_id] += diff_have;
         file_info.len.saturating_sub(self.per_file_bytes[file_id])
     }
+
+    /// magnolia: mark a previously completed piece as no longer present on disk so its
+    /// filesystem blocks can be hole-punched while keeping all ChunkTracker invariants intact.
+    /// If playback later seeks back to this piece, peers can re-download it normally.
+    pub fn evict_piece(&mut self, idx: ValidPieceIndex, file_infos: &FileInfos) -> Option<u64> {
+        let id = idx.get() as usize;
+        if !self.have.as_slice().get(id).map(|b| *b).unwrap_or(false) {
+            return None;
+        }
+        self.have.as_slice_mut().set(id, false);
+        if let Some(s) = self.chunk_status.get_mut(self.lengths.chunk_range(idx)) {
+            s.fill(false);
+        }
+        let len = self.lengths.piece_length(idx) as u64;
+        self.hns.have_bytes = self.hns.have_bytes.saturating_sub(len);
+        if self.selected.get(id).map(|b| *b).unwrap_or(false) {
+            self.queue_pieces.set(id, true);
+            self.hns.needed_bytes += len;
+        }
+        for (file_id, fi) in file_infos
+            .iter()
+            .enumerate()
+            .skip_while(|(_, fi)| !fi.piece_range.contains(&idx.get()))
+            .take_while(|(_, fi)| fi.piece_range.contains(&idx.get()))
+        {
+            let diff = self
+                .lengths
+                .size_of_piece_in_file(idx.get(), fi.offset_in_torrent, fi.len);
+            self.per_file_bytes[file_id] = self.per_file_bytes[file_id].saturating_sub(diff);
+        }
+        Some(len)
+    }
 }
 
 #[cfg(test)]

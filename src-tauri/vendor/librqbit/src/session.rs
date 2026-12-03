@@ -150,6 +150,7 @@ pub struct Session {
     _disable_upload: bool,
     pub ipv4_only: bool,
     pub peer_limit: Option<usize>,
+    pub streaming_disk_budget: Option<u64>,
     client_name_and_version: String,
 }
 
@@ -479,6 +480,11 @@ pub struct SessionOptions {
     /// Override the client name and version used in User-Agent headers and
     /// peer extended handshakes. Defaults to "rqbit X.Y.Z".
     pub client_name_and_version: Option<String>,
+
+    /// magnolia: optional per-torrent on-disk byte cap for constrained devices (Android TV,
+    /// mobile). When set, peers only download within the active streaming window and older
+    /// watched pieces are evicted and hole-punched once the cap is exceeded.
+    pub streaming_disk_budget: Option<u64>,
 }
 
 impl Default for SessionOptions {
@@ -507,6 +513,7 @@ impl Default for SessionOptions {
             disable_local_service_discovery: false,
             ipv4_only: false,
             client_name_and_version: None,
+            streaming_disk_budget: None,
         }
     }
 }
@@ -805,6 +812,7 @@ impl Session {
                 trackers: opts.trackers,
                 disable_trackers: opts.disable_trackers,
                 peer_limit: opts.peer_limit,
+                streaming_disk_budget: opts.streaming_disk_budget,
                 client_name_and_version,
 
                 #[cfg(feature = "disable-upload")]
@@ -1355,6 +1363,7 @@ impl Session {
                     ratelimits: opts.ratelimits,
                     initial_peers: opts.initial_peers.clone().unwrap_or_default(),
                     peer_limit: opts.peer_limit.or(self.peer_limit),
+                    streaming_disk_budget: self.streaming_disk_budget,
                     #[cfg(feature = "disable-upload")]
                     _disable_upload: self._disable_upload,
                 },

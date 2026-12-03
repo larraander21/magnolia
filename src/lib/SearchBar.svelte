@@ -19,7 +19,10 @@
   let searchTotalPages = 1;
   let loadingMore = false;
   
-  $: searchActive = searchQuery.length > 0 || showRecent;
+  // On Fire TV / Android TV the dropdown is opened explicitly (native text prompt submit)
+  // and closed explicitly (Back, opening a result), never derived from leftover query text,
+  // so a past search can't keep `.search-wrapper.expanded` alive as a focus trap.
+  $: if (!isAndroidTV) searchActive = searchQuery.length > 0 || showRecent;
   
   $: if (selectedIndex >= 0 && searchResultsContainer) {
     scrollToSelected();
@@ -78,6 +81,16 @@
       searchPage = 1;
       searchTotalPages = response.total_pages || 1;
       selectedIndex = -1;
+      if (isAndroidTV && searchActive && searchResults.length > 0) {
+        requestAnimationFrame(() => {
+          const first = searchResultsContainer?.querySelector('.search-result-item');
+          try {
+            first?.focus({ preventScroll: true });
+          } catch {
+            first?.focus?.();
+          }
+        });
+      }
     } catch (err) {
       console.error('Search error:', err);
       searchResults = [];
@@ -110,6 +123,9 @@
   
   function handleInput() {
     showRecent = false;
+    if (isAndroidTV) {
+      searchActive = (searchInput?.value ?? searchQuery).trim().length > 0;
+    }
     clearTimeout(searchTimeout);
     searchTimeout = setTimeout(performSearch, 150);
   }
@@ -205,6 +221,17 @@
     // delay hiding the results until navigation works in the parent. This avoids
     // the 'floating' results bar and content jump when openMediaDetail triggers.
     window.dispatchEvent(new CustomEvent('openMediaDetail', { detail: item }));
+    if (isAndroidTV) {
+      // the D-Pad focus engine treats `.search-wrapper.expanded` as a modal scope; clear
+      // immediately so focus lands in MediaDetail and no clear-button tab stop lingers
+      clearTimeout(searchTimeout);
+      searchQuery = '';
+      searchResults = [];
+      searchActive = false;
+      showRecent = false;
+      selectedIndex = -1;
+      return;
+    }
     // Hide search after the event has been handled by listeners (most notably App.svelte)
     // We use requestAnimationFrame twice to allow DOM updates to flush and avoid a measured
     // reflow that could cause the search results to float.
@@ -235,7 +262,7 @@
 <svelte:window
   on:click={handleClickOutside}
   on:magnolia-android-back={(e) => {
-    if (searchActive) {
+    if (searchActive && !e.defaultPrevented) {
       e.preventDefault();
       clearSearch();
     }
@@ -251,6 +278,7 @@
       autocomplete="off"
       autocorrect="off"
       placeholder="Search..." 
+      readonly={isAndroidTV}
       bind:value={searchQuery}
       bind:this={searchInput}
       on:input={handleInput}
@@ -259,16 +287,17 @@
       on:mousedown={handleMouseDown}
       class="search-input"
     />
-    {#if searchQuery.length > 0 || (isMobile && searchActive)}
+    {#if (searchQuery.length > 0 && (!isAndroidTV || searchActive)) || (isMobile && searchActive)}
       <button
         type="button"
         class="search-clear-btn"
+        tabindex={isAndroidTV ? -1 : undefined}
         on:click|stopPropagation={clearSearch}
         aria-label="Clear search"
       >
         <i class="ri-close-line"></i>
       </button>
-    {:else if !isMobile && !searchActive && searchQuery.length === 0}
+    {:else if !isMobile && !isAndroidTV && !searchActive && searchQuery.length === 0}
       <div class="search-shortcut">
         {#if isMac}
           <kbd style="font-size-adjust: 0.8; " >⌘</kbd><kbd>K</kbd>

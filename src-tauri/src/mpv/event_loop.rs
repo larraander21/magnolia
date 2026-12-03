@@ -768,6 +768,29 @@ pub(super) fn mpv_event_loop(
                                             last_demuxer_cache_time,
                                         );
                                     }
+                                    #[cfg(target_os = "android")]
+                                    {
+                                        // Preloaded external .srt/.ass subtitles (OpenSubtitles, SubDL, local)
+                                        // do not emit MPV_EVENT_PROPERTY_CHANGE("sub-text") under vo=mediacodec_embed
+                                        // because osd_draw() never runs; polling on time-pos ticks keeps cues in sync.
+                                        let sub_ptr = mpv_get_property_string(
+                                            event_client,
+                                            sub_text_name.as_ptr(),
+                                        );
+                                        let sub_text = if !sub_ptr.is_null() {
+                                            let s = CStr::from_ptr(sub_ptr)
+                                                .to_string_lossy()
+                                                .into_owned();
+                                            mpv_free(sub_ptr as *mut c_void);
+                                            s
+                                        } else {
+                                            String::new()
+                                        };
+                                        if sub_text != last_sub_text {
+                                            last_sub_text = sub_text.clone();
+                                            emit_event(&app_handle, "mpv-sub-text", sub_text);
+                                        }
+                                    }
                                 }
                             }
                             DURATION_ID => {

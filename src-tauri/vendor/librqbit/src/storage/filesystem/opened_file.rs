@@ -14,15 +14,18 @@ pub trait OurFileExt {
     fn pwrite_all_vectored(&self, offset: u64, bufs: [IoSlice<'_>; 2]) -> anyhow::Result<usize>;
     fn pread_exact(&self, offset: u64, buf: &mut [u8]) -> anyhow::Result<()>;
     fn pwrite_all(&self, offset: u64, buf: &[u8]) -> anyhow::Result<()>;
+    fn punch_hole(&self, offset: u64, len: u64) -> anyhow::Result<()>;
 }
 
 impl OurFileExt for File {
-    #[cfg(unix)]
+    #[cfg(all(unix, target_pointer_width = "64"))]
     fn pwrite_all_vectored(&self, offset: u64, bufs: [IoSlice<'_>; 2]) -> anyhow::Result<usize> {
         nix::sys::uio::pwritev(self, &bufs, offset.try_into()?).context("error calling pwritev")
     }
 
-    #[cfg(not(unix))]
+    // magnolia: on 32-bit Android/Fire TV (armv7-linux-androideabi), nix::pwritev takes 32-bit
+    // off_t (i32, max 2.14 GB) and fails past 2 GB; write_all_at uses pwrite64 (u64 offset).
+    #[cfg(not(all(unix, target_pointer_width = "64")))]
     fn pwrite_all_vectored(&self, offset: u64, bufs: [IoSlice<'_>; 2]) -> anyhow::Result<usize> {
         match (bufs[0].len(), bufs[1].len()) {
             (len, 0) if len > 0 => {
@@ -103,6 +106,79 @@ impl OurFileExt for File {
     #[cfg(not(any(windows, unix)))]
     fn pwrite_all(&self, offset: u64, buf: &[u8]) -> anyhow::Result<()> {
         anyhow::bail!("pwrite_all not implemented for your platform")
+    }
+
+    #[cfg(all(any(target_os = "linux", target_os = "android"), target_pointer_width = "64"))]
+    fn punch_hole(&self, offset: u64, len: u64) -> anyhow::Result<()> {
+        use std::os::unix::io::AsRawFd;
+        if len == 0 {
+            return Ok(());
+        }
+        let rc = unsafe {
+            libc::fallocate(
+                self.as_raw_fd(),
+                libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE,
+                offset as libc::off_t,
+                len as libc::off_t,
+            )
+        };
+        if rc != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(())
+    }
+
+    #[cfg(all(any(target_os = "linux", target_os = "android"), target_pointer_width = "32"))]
+    fn punch_hole(&self, offset: u64, len: u64) -> anyhow::Result<()> {
+        use std::os::unix::io::AsRawFd;
+        if len == 0 {
+            return Ok(());
+        }
+        let rc = unsafe {
+            libc::fallocate64(
+                self.as_raw_fd(),
+                libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE,
+                offset as libc::off64_t,
+                len as libc::off64_t,
+            )
+        };
+        if rc != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    fn punch_hole(&self, offset: u64, len: u64) -> anyhow::Result<()> {
+        use std::os::unix::io::AsRawFd;
+        // APFS F_PUNCHHOLE requires block-aligned (4 KiB) range; deallocate aligned interior.
+        const ALIGN: u64 = 4096;
+        let aligned_start = offset.div_ceil(ALIGN) * ALIGN;
+        let aligned_end = (offset + len) / ALIGN * ALIGN;
+        if aligned_end <= aligned_start {
+            return Ok(());
+        }
+        let arg = libc::fpunchhole_t {
+            fp_flags: 0,
+            reserved: 0,
+            fp_offset: aligned_start as libc::off_t,
+            fp_length: (aligned_end - aligned_start) as libc::off_t,
+        };
+        let rc = unsafe { libc::fcntl(self.as_raw_fd(), libc::F_PUNCHHOLE, &arg) };
+        if rc == -1 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(())
+    }
+
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    )))]
+    fn punch_hole(&self, _offset: u64, _len: u64) -> anyhow::Result<()> {
+        Ok(())
     }
 }
 
@@ -231,5 +307,38 @@ mod tests {
                 assert_eq!(&tmp_buf[..bufsize], buf);
             }
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_punch_hole_reclaims_blocks() {
+        use std::os::unix::fs::MetadataExt;
+        let td = TempDir::with_prefix("test_punch_hole").unwrap();
+        let path = td.path().join("sparse_movie.mkv");
+        let file = std::fs::OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let total = 4 * 1024 * 1024u64;
+        file.set_len(total).unwrap();
+        let two_mb = vec![0xABu8; 2 * 1024 * 1024];
+        file.pwrite_all(0, &two_mb).unwrap();
+        file.sync_all().unwrap();
+        let blocks_before = file.metadata().unwrap().blocks();
+        assert!(blocks_before > 0);
+
+        // Punch out the first 1 MiB while keeping logical file length at 4 MiB.
+        file.punch_hole(0, 1024 * 1024).unwrap();
+        file.sync_all().unwrap();
+        let meta_after = file.metadata().unwrap();
+        assert_eq!(meta_after.len(), total);
+        assert!(
+            meta_after.blocks() < blocks_before,
+            "expected fewer blocks after punch_hole: before={}, after={}",
+            blocks_before,
+            meta_after.blocks()
+        );
     }
 }

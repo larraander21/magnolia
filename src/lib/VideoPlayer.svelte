@@ -11,6 +11,7 @@
 import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTVExternalIds } from "./tmdb.js";
   import { randomSubtitlePreviewBackground } from "./subtitlePreviewBackgrounds.js";
   import { isWindows, isMacOS, isLinux, isIOS, isAndroid, isAndroidTV, isMobile, normalizeDialogPath } from "./utils/platform.js";
+  import { parseSubtitleCues, findActiveCueText } from "./utils/subtitleParser.js";
 
   import { createEventDispatcher } from "svelte";
   import { fade, fly } from "svelte/transition";
@@ -2040,19 +2041,37 @@ let currentSkipSection = null;
     saveTrackPreferences();
   }
 
+  async function loadAndroidParsedSubCues(path) {
+    if (!isAndroid || !path) {
+      androidParsedSubCues = [];
+      return;
+    }
+    try {
+      const rawText = await invoke("read_subtitle_text", { path });
+      androidParsedSubCues = parseSubtitleCues(rawText);
+    } catch (e) {
+      console.warn("Failed to parse subtitle cues for Android overlay:", e);
+      androidParsedSubCues = [];
+    }
+  }
+
   // picks the mpv track a source was already loaded into, so choosing it again doesn't add another
   async function loadSubtitleSource(url, getPath) {
     const existing = addedSubTracks.find(t => subtitleSourceUrl(t) === url);
     if (existing) {
       await invoke("mpv_run_command", { args: ["set", "sid", String(existing.id)] });
+      const cachedPath = subtitleFiles.get(url) || existing.external_filename;
+      await loadAndroidParsedSubCues(cachedPath);
       return;
     }
     const path = await getPath();
     subtitleFiles.set(url, path);
+    await loadAndroidParsedSubCues(path);
     await invoke("mpv_run_command", { args: ["sub-add", path, "select"] });
   }
 
   async function selectSubtitle(track, trackIndex) {
+    const prevTrack = selectedSubtitleTrack;
     selectedSubtitleTrack = trackIndex;
     loadingSubtitle = true;
     try {
@@ -2061,12 +2080,13 @@ let currentSkipSection = null;
         await loadSubtitleSource(track.url, async () => track.url);
         selectedSubtitleLanguage = null;
       } else if (track.url && /^https?:/i.test(track.url)) {
-        // External subtitle (SubDL or extension source) — download (and
-        // unzip if needed) to a temp file, then load via sub-add
+        // External subtitle (SubDL, OpenSubtitles, or extension source) — download
+        // (and unzip/gunzip if needed) to a writable temp file, then load via sub-add
         await loadSubtitleSource(track.url, () => invoke("download_subtitle", { url: track.url }));
         selectedSubtitleLanguage = track.lang || track.language;
       } else {
         // Embedded subtitle — use mpv track id
+        androidParsedSubCues = [];
         const subTrack = videoMetadata?.subtitle_tracks?.[trackIndex];
         if (subTrack) {
           await invoke("mpv_run_command", { args: ["set", "sid", String(subTrack.id)] });
@@ -2076,6 +2096,7 @@ let currentSkipSection = null;
       saveTrackPreferences();
     } catch (error) {
       console.error("Failed to load subtitle:", error);
+      selectedSubtitleTrack = prevTrack;
     } finally {
       loadingSubtitle = false;
       showSubtitleMenu = false;
@@ -2093,6 +2114,7 @@ let currentSkipSection = null;
     if (!path) return;
     loadingSubtitle = true;
     try {
+      await loadAndroidParsedSubCues(path);
       await invoke("mpv_run_command", { args: ["sub-add", path, "select"] });
     } catch (e) {
       console.error("Failed to load subtitle file:", e);
@@ -2105,6 +2127,8 @@ let currentSkipSection = null;
     selectedSubtitleTrack = -1;
     selectedSubtitleLanguage = null;
     loadingSubtitle = false;
+    androidParsedSubCues = [];
+    androidSubText = "";
     await invoke("mpv_run_command", { args: ["set", "sid", "no"] }).catch(() => {});
     saveTrackPreferences();
     showSubtitleMenu = false;
@@ -2507,6 +2531,23 @@ let currentSkipSection = null;
   };
   let androidVideoMode = "gpu";
   let androidSubText = "";
+  let androidParsedSubCues = [];
+
+  $: cleanedMpvSubText = androidSubText
+    ? androidSubText
+        .replace(/\{[^}]*\}/g, "")
+        .replace(/<br\s*\/?>/gi, "\n")
+        .replace(/<\/?[a-z][^>]*>/gi, "")
+        .trim()
+    : "";
+
+  $: androidOverlaySubText =
+    selectedSubtitleTrack === -1
+      ? ""
+      : cleanedMpvSubText ||
+        (androidParsedSubCues.length > 0
+          ? findActiveCueText(androidParsedSubCues, currentTime, subtitleOffset)
+          : "");
 
   async function cycleAndroidVideoMode() {
     const idx = ANDROID_VIDEO_MODES.indexOf(androidVideoMode);
@@ -3365,12 +3406,12 @@ let currentSkipSection = null;
     on:click={handleVideoSurfaceClick}
   ></div>
 
-  {#if isAndroid && androidVideoMode === "direct" && androidSubText}
+  {#if isAndroid && androidVideoMode === "direct" && androidOverlaySubText}
     <div
       class="android-direct-subtitles"
       style="color: {subtitleSettings?.color || '#ffffff'}; font-size: {Math.max(15, Math.min(40, Math.round((subtitleSettings?.fontSize || 42) * 0.5)))}px;"
     >
-      <span class="android-direct-subtitles-text">{androidSubText}</span>
+      <span class="android-direct-subtitles-text">{androidOverlaySubText}</span>
     </div>
   {/if}
 

@@ -17,8 +17,26 @@ pub async fn fetch_subtitles(
 }
 
 #[tauri::command]
-pub async fn download_subtitle(url: String) -> Result<String, String> {
-    subtitles::download_subtitle(url).await
+pub async fn download_subtitle(
+    app_handle: tauri::AppHandle,
+    url: String,
+) -> Result<String, String> {
+    use tauri::Manager;
+    let cache_dir = app_handle.path().app_cache_dir().ok();
+    subtitles::download_subtitle_to(url, cache_dir).await
+}
+
+#[tauri::command]
+pub async fn read_subtitle_text(path: String) -> Result<String, String> {
+    let normalized = super::normalize_local_path(&path);
+    tokio::task::spawn_blocking(move || {
+        let bytes = std::fs::read(&normalized)
+            .map_err(|e| format!("Failed to read subtitle {}: {}", normalized, e))?;
+        let utf8 = subtitles::normalize_subtitle_bytes_to_utf8(&bytes);
+        Ok(String::from_utf8_lossy(&utf8).into_owned())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

@@ -62,13 +62,35 @@ html.tv .carousel-arrow {
 
 /* Keep SearchBar compact and never let :focus-within pop out dropdown unless .expanded */
 html.tv .titlebar .search-wrapper:not(.expanded) {
-  max-width: 240px;
-  flex: 0 1 240px;
+  max-width: 180px;
+  flex: 0 1 180px;
+}
+
+html.tv .search-input {
+  caret-color: transparent;
+  cursor: pointer;
 }
 
 html.tv .search-wrapper:not(.expanded) .search-results {
   display: none !important;
   pointer-events: none !important;
+}
+
+/* Keep focused page buttons clear of the 50px sticky titlebar when scrolled into view */
+html.tv #main-content button,
+html.tv #main-content a,
+html.tv #main-content [tabindex] {
+  scroll-margin-top: 68px;
+}
+
+/* On TV, MediaDetail and ViewAll hide the sticky TitleBar, so reclaim top padding cleanly */
+html.tv .detail-container {
+  padding-top: 24px;
+}
+
+html.tv .detail-overlay .close-btn {
+  top: max(20px, var(--tv-overscan-y));
+  left: max(24px, var(--tv-overscan-x));
 }
 
 /* Subtle TV overscan safety margins (does not affect full-bleed video) */

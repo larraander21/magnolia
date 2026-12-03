@@ -83,8 +83,18 @@ class MainActivity : TauriActivity() {
                     setPadding(36, 28, 36, 28)
                 }
 
+                val dismissIme = {
+                    val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                    imm?.hideSoftInputFromWindow(editText.windowToken, 0)
+                    activeWebView?.let { wv ->
+                        imm?.hideSoftInputFromWindow(wv.windowToken, 0)
+                        wv.requestFocus()
+                    }
+                }
+
                 val submit: (AlertDialog) -> Unit = { dialog ->
                     val text = editText.text?.toString() ?: ""
+                    dismissIme()
                     dialog.dismiss()
                     val quoted = JSONObject.quote(text)
                     activeWebView?.evaluateJavascript(
@@ -97,7 +107,11 @@ class MainActivity : TauriActivity() {
                     .setTitle(title.ifBlank { "Search" })
                     .setView(editText)
                     .setPositiveButton("OK", null)
-                    .setNegativeButton("Cancel") { d, _ -> d.dismiss() }
+                    .setNegativeButton("Cancel") { d, _ ->
+                        dismissIme()
+                        d.dismiss()
+                    }
+                    .setOnDismissListener { dismissIme() }
                     .create()
 
                 dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
@@ -204,7 +218,7 @@ class MainActivity : TauriActivity() {
                 val wv = activeWebView
                 if (wv != null) {
                     wv.evaluateJavascript(
-                        "window.dispatchEvent(new CustomEvent('magnolia-android-back'));",
+                        "window.dispatchEvent(new CustomEvent('magnolia-android-back', { cancelable: true }));",
                         null
                     )
                 } else {

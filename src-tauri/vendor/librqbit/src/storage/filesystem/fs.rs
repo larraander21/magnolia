@@ -166,4 +166,40 @@ impl TorrentStorage for FilesystemStorage {
         self.opened_files = files;
         Ok(())
     }
+
+    fn evict_piece(
+        &self,
+        piece_index: librqbit_core::lengths::ValidPieceIndex,
+        metadata: &TorrentMetadata,
+    ) -> anyhow::Result<()> {
+        let lengths = metadata.lengths();
+        let dpl = lengths.default_piece_length() as u64;
+        let piece_start = piece_index.get() as u64 * dpl;
+        let piece_end = piece_start + lengths.piece_length(piece_index) as u64;
+
+        for (file_id, fi) in metadata
+            .file_infos
+            .iter()
+            .enumerate()
+            .skip_while(|(_, fi)| !fi.piece_range.contains(&piece_index.get()))
+            .take_while(|(_, fi)| fi.piece_range.contains(&piece_index.get()))
+        {
+            if fi.attrs.padding || fi.len == 0 {
+                continue;
+            }
+            let f_start = fi.offset_in_torrent;
+            let f_end = f_start + fi.len;
+            let overlap_start = piece_start.max(f_start);
+            let overlap_end = piece_end.min(f_end);
+            if overlap_end <= overlap_start {
+                continue;
+            }
+            if let Some(of) = self.opened_files.get(file_id)
+                && let Ok(fd) = of.lock_read()
+            {
+                let _ = fd.punch_hole(overlap_start - f_start, overlap_end - overlap_start);
+            }
+        }
+        Ok(())
+    }
 }

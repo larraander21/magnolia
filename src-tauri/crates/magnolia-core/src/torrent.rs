@@ -574,8 +574,22 @@ impl TorrentManager {
             return Err(e.into());
         }
 
+        if cfg!(any(target_os = "android", target_os = "ios")) {
+            // Mobile and Android TV apps rarely go through desktop window-close handlers,
+            // so clean any leftover media files from previous runs right on startup.
+            let wiped = remove_all_except(&download_dir, None);
+            if wiped > 0 {
+                println!("wiped {} leftover items from download_dir on startup", wiped);
+            }
+        }
+
         let dht_path = if cfg!(any(target_os = "android", target_os = "ios")) {
-            Some(download_dir.join("dht.json"))
+            Some(
+                download_dir
+                    .parent()
+                    .unwrap_or(&download_dir)
+                    .join("dht.json"),
+            )
         } else {
             librqbit::dht::PersistentDht::default_persistence_filename().ok()
         };
@@ -585,6 +599,13 @@ impl TorrentManager {
         } else {
             128 * 1024 * 1024
         };
+
+        let streaming_disk_budget: Option<u64> =
+            if cfg!(any(target_os = "android", target_os = "ios")) {
+                Some(256 * 1024 * 1024)
+            } else {
+                None
+            };
 
         // No session persistence: librqbit would otherwise re-add every torrent
         // from previous runs *inside* Session::new (blocking app launch), and dev
@@ -612,6 +633,7 @@ impl TorrentManager {
             default_storage_factory: Some(
                 WriteThroughCacheStorageFactory::new(storage_cache_bytes, FilesystemStorageFactory::default()).boxed(),
             ),
+            streaming_disk_budget,
             trackers: DEFAULT_TRACKERS
                 .iter()
                 .filter_map(|t| url::Url::parse(t).ok())
