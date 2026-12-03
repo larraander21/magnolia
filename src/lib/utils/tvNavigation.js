@@ -1,63 +1,65 @@
-// Spatial D-Pad / remote-control navigation engine for Android TV (html.tv).
-// Handles ArrowUp/ArrowDown/ArrowLeft/ArrowRight focus movement, automatic
-// tabindex assignment on clickable cards, modal focus trapping, smooth
-// scrolling into view, and Enter/Center activation.
+// Spatial D-Pad / remote-control navigation engine for Fire TV & Android TV (html.tv).
+// Driven both by native Android MainActivity -> window.__magnoliaTvKey(key) AND
+// standard DOM keydown events (for Bluetooth keyboards / BlueStacks / emulators).
 
 const CLICKABLE_CARD_SELECTOR = [
-  ".media-card",
-  ".carousel-item",
+  ".tile",
+  ".search-result-item",
+  ".section-header.clickable",
   ".episode-card",
   ".episode-item",
-  ".torrent-item",
-  ".torrent-row",
-  ".season-card",
-  ".search-result-item",
-  ".result-card",
-  ".cast-card",
-  ".genre-tag",
-  ".file-row",
-  ".extension-card",
+  ".torrent-header",
   ".rec-dot",
 ].join(",");
 
 const FOCUSABLE_SELECTOR = [
-  "button:not([disabled])",
-  "a[href]",
-  "input:not([disabled])",
-  "select:not([disabled])",
-  "textarea:not([disabled])",
+  ".tile",
+  ".search-result-item",
+  ".section-header.clickable",
+  "button:not([disabled]):not([tabindex='-1'])",
+  "a[href]:not([tabindex='-1'])",
+  "input:not([disabled]):not([type='hidden']):not([tabindex='-1'])",
+  "select:not([disabled]):not([tabindex='-1'])",
+  "textarea:not([disabled]):not([tabindex='-1'])",
+  "[role='button']:not([aria-disabled='true']):not([tabindex='-1'])",
   "[tabindex]:not([tabindex='-1'])",
-  "[role='button']:not([aria-disabled='true'])",
 ].join(",");
 
 // Ordered from highest-priority topmost overlay down to normal page views.
 const MODAL_SCOPE_SELECTORS = [
-  ".confirm-modal",
-  ".error-modal",
+  ".alert-card",
+  ".preview-modal",
+  ".episode-modal",
+  ".more-menu",
+  ".sort-menu",
   ".settings-submenu",
   ".zoom-submenu",
   ".stats-submenu",
   ".submenu:not(.mobile-submenu-behind)",
   ".player-track-dropdown:not(.mobile-submenu-behind)",
   ".episodes-island",
-  ".subtitle-search-modal",
-  ".torrent-selector-modal",
+  ".spm-modal",
   ".torrent-manager-modal",
-  ".subtitle-pack-modal",
-  ".extension-manager-modal",
-  ".file-selector-modal",
+  ".modal-content",
   ".settings-panel",
-  ".search-results",
+  ".search-wrapper.expanded",
   ".video-player",
   ".detail-overlay",
-  ".view-all-page",
+  ".view-all-overlay",
 ];
+
+// Hover-only overlay buttons inside movie/show tiles that should NOT steal TV focus
+// from the tile itself (pressing Select on a tile opens MediaDetail with big TV actions).
+const TV_SKIP_SELECTOR = ".tile .tile-icon, .tile .tile-play, .carousel-arrow, .window-controls button";
 
 function isElementVisible(el) {
   if (!el || !el.isConnected) return false;
   if (el.hasAttribute("disabled") || el.getAttribute("aria-hidden") === "true") {
     return false;
   }
+  const hiddenAncestor = el.closest("[aria-hidden='true']");
+  if (hiddenAncestor) return false;
+
   const style = window.getComputedStyle(el);
   if (
     style.display === "none" ||
@@ -84,6 +86,12 @@ function getActiveScope() {
 }
 
 function tagClickableCards(root = document) {
+  if (!root || typeof root.querySelectorAll !== "function") return;
+  if (root.matches && root.matches(CLICKABLE_CARD_SELECTOR)) {
+    if (!root.hasAttribute("tabindex")) {
+      root.setAttribute("tabindex", "0");
+    }
+  }
   const nodes = root.querySelectorAll(CLICKABLE_CARD_SELECTOR);
   for (const el of nodes) {
     if (!el.hasAttribute("tabindex")) {
@@ -93,30 +101,107 @@ function tagClickableCards(root = document) {
 }
 
 function getFocusableCandidates(scope) {
-  const raw = Array.from(scope.querySelectorAll(FOCUSABLE_SELECTOR));
-  // Avoid selecting a container if its own focusable children are inside the same card
-  return raw.filter((el) => {
-    if (!isElementVisible(el)) return false;
+  const seen = new Set();
+  const result = [];
+  const raw = scope.querySelectorAll(FOCUSABLE_SELECTOR);
+
+  for (const el of raw) {
+    if (seen.has(el)) continue;
+    seen.add(el);
+    if (el.matches(TV_SKIP_SELECTOR)) continue;
+    if (!isElementVisible(el)) continue;
+
     // Skip hidden video controls when controls bar is faded out
     const controls = el.closest(".controls, .player-header");
     if (controls && !controls.classList.contains("visible")) {
-      return false;
+      continue;
     }
-    return true;
-  });
+    // Skip hidden sticky ViewAll header when it is not visible
+    const sticky = el.closest(".view-all-sticky-header");
+    if (sticky && !sticky.classList.contains("visible")) {
+      continue;
+    }
+    result.push(el);
+  }
+  return result;
+}
+
+function pickPreferredInitialElement(scope, candidates) {
+  if (!candidates.length) return null;
+
+  // Prefer primary CTA buttons inside detail / modals / player
+  const preferredSelectors = [
+    ".alert-primary",
+    ".btn-standard.primary",
+    ".play-btn",
+    ".search-input",
+    ".result",
+    ".tile",
+  ];
+  for (const sel of preferredSelectors) {
+    const match = candidates.find((el) => el.matches(sel));
+    if (match) return match;
+  }
+  return candidates[0];
+}
+
+function focusElement(el, opts = {}) {
+  if (!el || !el.isConnected) return;
+  try {
+    el.focus({ preventScroll: true });
+  } catch {
+    el.focus();
+  }
+
+  const isTile = el.classList.contains("tile");
+  try {
+    el.scrollIntoView({
+      behavior: opts.instant ? "auto" : "smooth",
+      block: isTile ? "center" : "nearest",
+      inline: isTile ? "center" : "nearest",
+    });
+  } catch {
+    try {
+      el.scrollIntoView();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function tryCarouselSibling(current, dir) {
+  if (dir !== "ArrowLeft" && dir !== "ArrowRight") return null;
+  const tile = current.closest(".tile");
+  if (!tile) return null;
+  const track = tile.closest(".scroller-track");
+  if (!track) return null;
+
+  const tiles = Array.from(track.querySelectorAll(":scope > .tile")).filter(isElementVisible);
+  const idx = tiles.indexOf(tile);
+  if (idx === -1) return null;
+
+  const nextIdx = dir === "ArrowRight" ? idx + 1 : idx - 1;
+  if (nextIdx >= 0 && nextIdx < tiles.length) {
+    return tiles[nextIdx];
+  }
+  return null;
 }
 
 function findNextFocusable(current, dir, candidates) {
+  // 1. Inside a horizontal movie/show carousel, Left/Right always steps strictly along the row.
+  const siblingTile = tryCarouselSibling(current, dir);
+  if (siblingTile) return siblingTile;
+
   const curRect = current.getBoundingClientRect();
   const curCx = curRect.left + curRect.width / 2;
   const curCy = curRect.top + curRect.height / 2;
+  const vw = window.innerWidth || 1280;
 
   let best = null;
   let bestScore = Infinity;
 
   for (const cand of candidates) {
     if (cand === current) continue;
-    // Don't jump from a parent to its own descendant or vice versa when both match
     if (current.contains(cand) || cand.contains(current)) continue;
 
     const r = cand.getBoundingClientRect();
@@ -151,9 +236,17 @@ function findNextFocusable(current, dir, candidates) {
       overlapsPerp = r.left < curRect.right && r.right > curRect.left;
     }
 
-    // Strongly prefer items aligned on the same row/column
-    const perpWeight = overlapsPerp ? 1.2 : 3.2;
-    const score = primary + secondary * perpWeight;
+    // When moving vertically across rows, heavily penalize tiles scrolled horizontally off-screen
+    // so Up/Down lands on a visible poster directly above/below instead of card #20 off to the right.
+    let offscreenPenalty = 0;
+    if (dir === "ArrowUp" || dir === "ArrowDown") {
+      if (r.right < 0 || r.left > vw) {
+        offscreenPenalty = 4000;
+      }
+    }
+
+    const perpWeight = overlapsPerp ? 1.15 : 3.4;
+    const score = primary + secondary * perpWeight + offscreenPenalty;
     if (score < bestScore) {
       bestScore = score;
       best = cand;
@@ -163,29 +256,196 @@ function findNextFocusable(current, dir, candidates) {
   return best;
 }
 
-function focusElement(el) {
-  if (!el) return;
-  try {
-    el.focus({ preventScroll: true });
-  } catch {
+function activateElement(el) {
+  if (!el || !el.isConnected) return;
+  const tag = el.tagName;
+
+  if (tag === "INPUT" || tag === "TEXTAREA") {
+    const inputType = (el.getAttribute("type") || "text").toLowerCase();
+    if (inputType === "checkbox" || inputType === "radio" || inputType === "button" || inputType === "submit") {
+      el.click();
+      return;
+    }
     el.focus();
+    el.click();
+    try {
+      window.MagnoliaAndroid?.showKeyboard?.();
+    } catch {
+      // ignore
+    }
+    return;
   }
-  try {
-    el.scrollIntoView({
-      behavior: "smooth",
-      block: "nearest",
-      inline: "nearest",
-    });
-  } catch {
-    el.scrollIntoView();
+
+  if (tag === "SELECT") {
+    el.focus();
+    el.click();
+    return;
   }
+
+  // Trigger standard click (works on <button>, <a>, .tile, .search-result-item, etc.)
+  el.click();
 }
 
-export function focusFirstInActiveScope() {
+function isVideoPlayerIdleOverlay() {
+  const videoPlayer = document.querySelector(".video-player");
+  if (!videoPlayer || !isElementVisible(videoPlayer)) {
+    return { inPlayer: false, controlsHidden: false };
+  }
+  const hasVisibleControls = Boolean(
+    videoPlayer.querySelector(".controls.visible") ||
+      videoPlayer.querySelector(
+        ".player-track-dropdown:not(.mobile-submenu-behind), .submenu:not(.mobile-submenu-behind), .settings-submenu, .zoom-submenu, .stats-submenu, .episodes-island, .alert-card, .modal-content"
+      )
+  );
+  return { inPlayer: true, controlsHidden: !hasVisibleControls };
+}
+
+function handleTvCommand(key, fromNative = false) {
+  const isArrow =
+    key === "ArrowUp" ||
+    key === "ArrowDown" ||
+    key === "ArrowLeft" ||
+    key === "ArrowRight";
+
+  const { inPlayer, controlsHidden } = isVideoPlayerIdleOverlay();
+
+  // Keep player controls alive on any TV remote activity when visible
+  if (inPlayer && !controlsHidden) {
+    window.dispatchEvent(new CustomEvent("magnolia-tv-activity"));
+  }
+
+  // ContextMenu / Menu button on Fire TV remote inside VideoPlayer opens the settings menu
+  if (key === "ContextMenu" && inPlayer) {
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ContextMenu", bubbles: true, cancelable: true })
+    );
+    return true;
+  }
+
+  // When VideoPlayer controls are hidden, let VideoPlayer handle direct remote shortcuts
+  if (inPlayer && controlsHidden) {
+    if (fromNative) {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })
+      );
+      return true;
+    }
+    return false;
+  }
+
+  const active = document.activeElement;
+  const tag = active?.tagName;
+
+  // Handle range sliders (volume / subtitle size / zoom pan) with Left/Right on TV remote
+  if (tag === "INPUT" && (active.getAttribute("type") || "").toLowerCase() === "range") {
+    if (key === "ArrowLeft" || key === "ArrowRight") {
+      if (fromNative) {
+        const step = parseFloat(active.step) || 1;
+        const min = active.min !== "" ? parseFloat(active.min) : 0;
+        const max = active.max !== "" ? parseFloat(active.max) : 100;
+        const cur = parseFloat(active.value) || 0;
+        const next = Math.min(max, Math.max(min, cur + (key === "ArrowRight" ? step : -step)));
+        if (next !== cur) {
+          active.value = String(next);
+          active.dispatchEvent(new Event("input", { bubbles: true }));
+          active.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+        return true;
+      }
+      return false;
+    }
+  }
+
+  if (isArrow) {
+    // Allow horizontal caret movement in text inputs ONLY for physical keyboard events
+    if (
+      !fromNative &&
+      (tag === "INPUT" || tag === "TEXTAREA") &&
+      (key === "ArrowLeft" || key === "ArrowRight")
+    ) {
+      const inputType = (active.getAttribute("type") || "text").toLowerCase();
+      if (
+        tag === "TEXTAREA" ||
+        inputType === "text" ||
+        inputType === "search" ||
+        inputType === "url" ||
+        inputType === "password"
+      ) {
+        return false;
+      }
+    }
+
+    const scope = getActiveScope();
+    const candidates = getFocusableCandidates(scope);
+    if (candidates.length === 0) return true;
+
+    // Hide keyboard when leaving a text input with Up/Down
+    if ((tag === "INPUT" || tag === "TEXTAREA") && (key === "ArrowUp" || key === "ArrowDown")) {
+      try {
+        window.MagnoliaAndroid?.hideKeyboard?.();
+      } catch {
+        // ignore
+      }
+    }
+
+    if (
+      !active ||
+      active === document.body ||
+      !scope.contains(active) ||
+      !isElementVisible(active) ||
+      active.matches(TV_SKIP_SELECTOR)
+    ) {
+      const initial = pickPreferredInitialElement(scope, candidates);
+      focusElement(initial);
+      return true;
+    }
+
+    const next = findNextFocusable(active, key, candidates);
+    if (next) {
+      focusElement(next);
+    }
+    return true;
+  }
+
+  if (key === "Enter" || key === "Select" || key === "Accept" || key === " ") {
+    const scope = getActiveScope();
+    if (
+      !active ||
+      active === document.body ||
+      !scope.contains(active) ||
+      !isElementVisible(active)
+    ) {
+      const candidates = getFocusableCandidates(scope);
+      if (candidates.length > 0) {
+        focusElement(pickPreferredInitialElement(scope, candidates));
+      }
+      return true;
+    }
+
+    // For physical keyboard events, let native buttons/inputs handle Space/Enter unless it's a div/tile
+    if (
+      !fromNative &&
+      (tag === "BUTTON" ||
+        tag === "A" ||
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT")
+    ) {
+      return false;
+    }
+
+    activateElement(active);
+    return true;
+  }
+
+  return false;
+}
+
+export function focusFirstInActiveScope(instant = false) {
   const scope = getActiveScope();
   const candidates = getFocusableCandidates(scope);
   if (candidates.length > 0) {
-    focusElement(candidates[0]);
+    focusElement(pickPreferredInitialElement(scope, candidates), { instant });
   }
 }
 
@@ -196,6 +456,38 @@ export function initTvNavigation() {
 
   tagClickableCards(document);
 
+  let lastScope = null;
+  let syncTimer = null;
+
+  const scheduleFocusSync = () => {
+    if (syncTimer) clearTimeout(syncTimer);
+    syncTimer = setTimeout(() => {
+      syncTimer = null;
+      const scope = getActiveScope();
+      const active = document.activeElement;
+      const scopeChanged = scope !== lastScope;
+      lastScope = scope;
+
+      const { inPlayer, controlsHidden } = isVideoPlayerIdleOverlay();
+      if (inPlayer && controlsHidden) {
+        return;
+      }
+
+      if (
+        scopeChanged ||
+        !active ||
+        active === document.body ||
+        !scope.contains(active) ||
+        !isElementVisible(active)
+      ) {
+        const candidates = getFocusableCandidates(scope);
+        if (candidates.length > 0) {
+          focusElement(pickPreferredInitialElement(scope, candidates), { instant: true });
+        }
+      }
+    }, 90);
+  };
+
   const observer = new MutationObserver((mutations) => {
     for (const m of mutations) {
       for (const node of m.addedNodes) {
@@ -204,83 +496,45 @@ export function initTvNavigation() {
         }
       }
     }
+    scheduleFocusSync();
   });
-  observer.observe(document.documentElement, { childList: true, subtree: true });
+  observer.observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["class", "aria-hidden"],
+  });
 
+  // Primary entry point called natively from MainActivity.dispatchKeyEvent on Fire TV / Android TV
+  window.__magnoliaTvKey = (key) => {
+    try {
+      handleTvCommand(key, true);
+    } catch (err) {
+      console.error("[tvNavigation] error handling key", key, err);
+    }
+  };
+
+  // Fallback for Bluetooth keyboards, BlueStacks, and emulators sending DOM keydown
   window.addEventListener(
     "keydown",
     (e) => {
-      const key = e.key;
-      const isArrow =
+      let key = e.key;
+      if (e.keyCode === 23 || key === "Select" || key === "Accept") {
+        key = "Enter";
+      }
+      if (
         key === "ArrowUp" ||
         key === "ArrowDown" ||
         key === "ArrowLeft" ||
-        key === "ArrowRight";
-
-      // Let VideoPlayer handle playback shortcuts when player controls/menus are hidden
-      const videoPlayer = document.querySelector(".video-player");
-      if (videoPlayer && isElementVisible(videoPlayer)) {
-        const hasVisibleControls = Boolean(
-          videoPlayer.querySelector(".controls.visible") ||
-            videoPlayer.querySelector(
-              ".player-track-dropdown, .submenu, .settings-submenu, .zoom-submenu, .stats-submenu, .episodes-island, .subtitle-search-modal"
-            )
-        );
-        if (!hasVisibleControls) {
-          return;
-        }
-      }
-
-      const active = document.activeElement;
-      const tag = active?.tagName;
-
-      // Allow horizontal cursor movement in text inputs and value changes in range sliders
-      if (tag === "INPUT" || tag === "TEXTAREA") {
-        const inputType = (active.getAttribute("type") || "text").toLowerCase();
-        if (
-          (key === "ArrowLeft" || key === "ArrowRight") &&
-          (tag === "TEXTAREA" ||
-            inputType === "text" ||
-            inputType === "search" ||
-            inputType === "url" ||
-            inputType === "password" ||
-            inputType === "range")
-        ) {
-          return;
-        }
-      }
-
-      if (isArrow) {
-        const scope = getActiveScope();
-        const candidates = getFocusableCandidates(scope);
-        if (candidates.length === 0) return;
-
-        e.preventDefault();
-
-        if (!active || active === document.body || !scope.contains(active) || !isElementVisible(active)) {
-          focusElement(candidates[0]);
-          return;
-        }
-
-        const next = findNextFocusable(active, key, candidates);
-        if (next) {
-          focusElement(next);
-        }
-        return;
-      }
-
-      if (key === "Enter" || key === " ") {
-        if (
-          active &&
-          active !== document.body &&
-          tag !== "BUTTON" &&
-          tag !== "A" &&
-          tag !== "INPUT" &&
-          tag !== "TEXTAREA" &&
-          tag !== "SELECT"
-        ) {
+        key === "ArrowRight" ||
+        key === "Enter" ||
+        key === " " ||
+        key === "ContextMenu"
+      ) {
+        const handled = handleTvCommand(key, false);
+        if (handled) {
           e.preventDefault();
-          active.click();
+          e.stopPropagation();
         }
       }
     },
@@ -289,8 +543,12 @@ export function initTvNavigation() {
 
   // Place initial focus once the dashboard renders
   setTimeout(() => {
-    if (!document.activeElement || document.activeElement === document.body) {
-      focusFirstInActiveScope();
+    focusFirstInActiveScope(true);
+  }, 450);
+  setTimeout(() => {
+    const active = document.activeElement;
+    if (!active || active === document.body) {
+      focusFirstInActiveScope(true);
     }
-  }, 600);
+  }, 1400);
 }

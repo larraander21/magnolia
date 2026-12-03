@@ -2714,6 +2714,14 @@ let currentSkipSection = null;
         showScalingSubmenu ||
         showEpisodesPanel;
 
+      if (event.key === "ContextMenu") {
+        event.preventDefault();
+        showControls = true;
+        togglePlayerMenu();
+        scheduleControlsHide();
+        return;
+      }
+
       if (showControls || hasOpenOverlay) {
         // Keep controls alive while navigating menus/buttons with the TV remote,
         // and let tvNavigation.js move focus with Arrow keys / activate with Enter.
@@ -3101,6 +3109,7 @@ let currentSkipSection = null;
     if (isAndroid) {
       window.addEventListener("magnolia-android-back", handleAndroidBack);
       window.addEventListener("magnolia-media-key", handleAndroidMediaKey);
+      window.addEventListener("magnolia-tv-activity", scheduleControlsHide);
     }
     window.addEventListener("mousemove", handleDrag);
     window.addEventListener("mouseup", stopDrag);
@@ -3280,6 +3289,7 @@ let currentSkipSection = null;
     if (isAndroid) {
       window.removeEventListener("magnolia-android-back", handleAndroidBack);
       window.removeEventListener("magnolia-media-key", handleAndroidMediaKey);
+      window.removeEventListener("magnolia-tv-activity", scheduleControlsHide);
     }
     clearTimeout(controlsTimeout);
     clearTimeout(indicatorTimeout);

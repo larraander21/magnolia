@@ -1,4 +1,4 @@
-/* Android TV (10-foot Leanback) focus rings, overscan padding, and remote UX */
+/* Fire TV & Android TV (10-foot Leanback) focus rings, overscan padding, and remote UX */
 
 html.tv {
   --tv-focus-color: var(--accent-color, #d376c3);
@@ -6,7 +6,7 @@ html.tv {
   --tv-overscan-y: 18px;
 }
 
-/* Crisp glowing focus ring for all focusable controls on TV */
+/* Crisp high-contrast focus ring for all focusable controls on TV */
 html.tv button:focus,
 html.tv a:focus,
 html.tv input:focus,
@@ -15,22 +15,49 @@ html.tv textarea:focus,
 html.tv [tabindex]:focus {
   outline: 3px solid var(--tv-focus-color) !important;
   outline-offset: 3px !important;
-  box-shadow: 0 0 0 6px color-mix(in srgb, var(--tv-focus-color) 28%, transparent) !important;
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--tv-focus-color) 32%, transparent) !important;
   position: relative;
-  z-index: 6;
+  z-index: 12;
 }
 
-/* Cards pop slightly forward when highlighted with the TV remote */
-html.tv .media-card:focus,
-html.tv .carousel-item:focus,
+/* Movie/TV posters and Continue Watching tiles pop cleanly on TV focus */
+html.tv .tile:focus {
+  transform: scale(1.055);
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.16s ease;
+  outline: 3.5px solid #ffffff !important;
+  outline-offset: 4px !important;
+  box-shadow:
+    0 0 0 8px color-mix(in srgb, var(--tv-focus-color) 45%, transparent),
+    0 12px 28px rgba(0, 0, 0, 0.55) !important;
+  z-index: 20;
+}
+
+html.tv .cast-card:focus,
+html.tv .search-result-item:focus,
 html.tv .episode-card:focus,
 html.tv .episode-item:focus,
-html.tv .season-card:focus,
-html.tv .result-card:focus,
-html.tv .search-result-item:focus {
-  transform: scale(1.045);
-  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.16s ease;
-  z-index: 8;
+html.tv .result:focus {
+  background: color-mix(in srgb, var(--tv-focus-color) 18%, rgba(255, 255, 255, 0.08)) !important;
+  transform: scale(1.02);
+  transition: transform 0.14s ease, background 0.14s ease;
+  z-index: 14;
+}
+
+/* Give scroller tracks breathing room so glowing focus rings on tiles are never clipped */
+html.tv .scroller-track {
+  padding-top: 12px;
+  padding-bottom: 16px;
+  padding-left: 8px;
+  padding-right: 16px;
+}
+
+/* Hide hover-only tiny corner icons & play button overlays on TV tiles;
+   pressing Select on any tile opens MediaDetail with large TV buttons. */
+html.tv .tile .tile-corner,
+html.tv .tile .tile-icon,
+html.tv .tile .tile-play,
+html.tv .carousel-arrow {
+  display: none !important;
 }
 
 /* Subtle TV overscan safety margins (does not affect full-bleed video) */
@@ -41,7 +68,7 @@ html.tv .titlebar {
 
 html.tv .dashboard,
 html.tv .detail-content,
-html.tv .view-all-page {
+html.tv .view-all-container {
   padding-left: max(var(--tv-overscan-x), 32px);
   padding-right: max(var(--tv-overscan-x), 32px);
   padding-bottom: max(var(--tv-overscan-y), 28px);
@@ -67,7 +94,7 @@ html.tv .video-player .play-btn {
   height: 48px;
 }
 
-/* Hide hover-only tooltips and desktop window handles on TV */
+/* Hide desktop window handles on TV */
 html.tv .window-controls {
   display: none !important;
 }

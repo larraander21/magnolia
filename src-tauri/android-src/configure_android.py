@@ -221,6 +221,8 @@ def patch_gradle() -> None:
         "\n-keep, includedescriptorclasses class org.rustls.platformverifier.** { *; }\n"
         "-keep class com.chair.magnolia.MagnoliaBridge { *; }\n"
         "-keep class com.chair.magnolia.MagnoliaKeepAliveService { *; }\n"
+        "-keep class com.chair.magnolia.MainActivity$MagnoliaWebInterface { *; }\n"
+        "-keepclassmembers class * { @android.webkit.JavascriptInterface <methods>; }\n"
     )
     if "org.rustls.platformverifier" not in existing_pg:
         proguard_path.write_text(existing_pg + extra_rules, encoding="utf-8")

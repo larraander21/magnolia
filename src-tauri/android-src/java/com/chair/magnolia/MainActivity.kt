@@ -16,6 +16,8 @@ import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.widget.FrameLayout
 import androidx.activity.OnBackPressedCallback
@@ -31,8 +33,30 @@ class MainActivity : TauriActivity() {
 
     private var mpvSurfaceView: SurfaceView? = null
     private var activeWebView: WebView? = null
+    private var isTvDevice: Boolean = false
     private var folderPickerLauncher: ActivityResultLauncher<Uri?>? = null
     private var pendingFolderCallback: ((Uri?) -> Unit)? = null
+
+    inner class MagnoliaWebInterface {
+        @JavascriptInterface
+        fun showKeyboard() {
+            runOnUiThread {
+                val wv = activeWebView ?: return@runOnUiThread
+                wv.requestFocus()
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.showSoftInput(wv, InputMethodManager.SHOW_IMPLICIT)
+            }
+        }
+
+        @JavascriptInterface
+        fun hideKeyboard() {
+            runOnUiThread {
+                val wv = activeWebView ?: return@runOnUiThread
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.hideSoftInputFromWindow(wv.windowToken, 0)
+            }
+        }
+    }
 
     private val surfaceCallback = object : SurfaceHolder.Callback {
         override fun surfaceCreated(holder: SurfaceHolder) {
@@ -56,8 +80,8 @@ class MainActivity : TauriActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         // Load libmpv and the Rust library and initialize JNI + TLS verifier BEFORE
         // TauriActivity/WryActivity launches Rust setup() and any HTTPS calls.
-        val tv = detectAndroidTv()
-        MagnoliaBridge.initNative(this, applicationContext, tv)
+        isTvDevice = detectAndroidTv()
+        MagnoliaBridge.initNative(this, applicationContext, isTvDevice)
 
         folderPickerLauncher = registerForActivityResult(
             ActivityResultContracts.OpenDocumentTree()
@@ -165,28 +189,61 @@ class MainActivity : TauriActivity() {
         webView.setBackgroundColor(Color.TRANSPARENT)
         webView.overScrollMode = View.OVER_SCROLL_NEVER
         webView.settings.mediaPlaybackRequiresUserGesture = false
+        try {
+            webView.addJavascriptInterface(MagnoliaWebInterface(), "MagnoliaAndroid")
+        } catch (_: Throwable) {}
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN) {
-            val mediaAction = when (event.keyCode) {
-                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> "play_pause"
-                KeyEvent.KEYCODE_MEDIA_PLAY -> "play"
-                KeyEvent.KEYCODE_MEDIA_PAUSE -> "pause"
-                KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> "fast_forward"
-                KeyEvent.KEYCODE_MEDIA_REWIND -> "rewind"
-                KeyEvent.KEYCODE_MEDIA_NEXT -> "next"
-                KeyEvent.KEYCODE_MEDIA_PREVIOUS -> "previous"
-                else -> null
-            }
-            if (mediaAction != null) {
+        val code = event.keyCode
+
+        // Hardware media keys (Play/Pause/FF/RW/Next/Prev) on TV remotes & Bluetooth controllers
+        val mediaAction = when (code) {
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> "play_pause"
+            KeyEvent.KEYCODE_MEDIA_PLAY -> "play"
+            KeyEvent.KEYCODE_MEDIA_PAUSE -> "pause"
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> "fast_forward"
+            KeyEvent.KEYCODE_MEDIA_REWIND -> "rewind"
+            KeyEvent.KEYCODE_MEDIA_NEXT -> "next"
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> "previous"
+            else -> null
+        }
+        if (mediaAction != null) {
+            if (event.action == KeyEvent.ACTION_DOWN) {
                 activeWebView?.evaluateJavascript(
                     "window.dispatchEvent(new CustomEvent('magnolia-media-key',{detail:'$mediaAction'}));",
                     null
                 )
+            }
+            return true
+        }
+
+        // On Fire TV / Android TV, route D-Pad & Select directly to our spatial navigator
+        // so Amazon/Android WebView's built-in scroll behavior cannot swallow focus changes.
+        if (isTvDevice) {
+            val tvKey = when (code) {
+                KeyEvent.KEYCODE_DPAD_UP -> "ArrowUp"
+                KeyEvent.KEYCODE_DPAD_DOWN -> "ArrowDown"
+                KeyEvent.KEYCODE_DPAD_LEFT -> "ArrowLeft"
+                KeyEvent.KEYCODE_DPAD_RIGHT -> "ArrowRight"
+                KeyEvent.KEYCODE_DPAD_CENTER,
+                KeyEvent.KEYCODE_ENTER,
+                KeyEvent.KEYCODE_NUMPAD_ENTER,
+                KeyEvent.KEYCODE_BUTTON_A -> "Enter"
+                KeyEvent.KEYCODE_MENU -> "ContextMenu"
+                else -> null
+            }
+            if (tvKey != null) {
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    activeWebView?.evaluateJavascript(
+                        "window.__magnoliaTvKey && window.__magnoliaTvKey('$tvKey');",
+                        null
+                    )
+                }
                 return true
             }
         }
+
         return super.dispatchKeyEvent(event)
     }
 
@@ -227,6 +284,13 @@ class MainActivity : TauriActivity() {
             return true
         }
         if (packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)) {
+            return true
+        }
+        if (packageManager.hasSystemFeature("amazon.hardware.fire_tv")) {
+            return true
+        }
+        @Suppress("DEPRECATION")
+        if (packageManager.hasSystemFeature(PackageManager.FEATURE_TELEVISION)) {
             return true
         }
         return false
