@@ -421,6 +421,23 @@ unsafe extern "C" {
     pub(crate) fn magnolia_android_free_str(ptr: *mut c_char);
     pub(crate) fn magnolia_android_is_tv() -> c_int;
     pub(crate) fn magnolia_android_exit_app();
+
+    fn magnolia_android_jni_init_bridge(env: *mut c_void, cls: *mut c_void, is_tv: u8);
+    fn magnolia_android_jni_attach_surface(
+        env: *mut c_void,
+        cls: *mut c_void,
+        surface: *mut c_void,
+        width: i32,
+        height: i32,
+    );
+    fn magnolia_android_jni_resize_surface(
+        env: *mut c_void,
+        cls: *mut c_void,
+        width: i32,
+        height: i32,
+    );
+    fn magnolia_android_jni_detach_surface(env: *mut c_void, cls: *mut c_void);
+    fn magnolia_android_jni_on_app_backgrounded(env: *mut c_void, cls: *mut c_void);
 }
 
 #[cfg(target_os = "android")]
@@ -454,6 +471,57 @@ pub(crate) unsafe fn soia_utils_uses_render_context(_utils: *mut SoiaUtils) -> i
 #[cfg(target_os = "android")]
 pub(crate) unsafe fn soia_utils_destroy(_utils: *mut SoiaUtils) {
     magnolia_android_mpv_detach();
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_chair_magnolia_MagnoliaBridge_nativeInitBridge(
+    env: *mut c_void,
+    cls: *mut c_void,
+    is_tv: u8,
+) {
+    magnolia_android_jni_init_bridge(env, cls, is_tv);
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_chair_magnolia_MagnoliaBridge_nativeAttachSurface(
+    env: *mut c_void,
+    cls: *mut c_void,
+    surface: *mut c_void,
+    width: i32,
+    height: i32,
+) {
+    magnolia_android_jni_attach_surface(env, cls, surface, width, height);
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_chair_magnolia_MagnoliaBridge_nativeResizeSurface(
+    env: *mut c_void,
+    cls: *mut c_void,
+    width: i32,
+    height: i32,
+) {
+    magnolia_android_jni_resize_surface(env, cls, width, height);
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_chair_magnolia_MagnoliaBridge_nativeDetachSurface(
+    env: *mut c_void,
+    cls: *mut c_void,
+) {
+    magnolia_android_jni_detach_surface(env, cls);
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_chair_magnolia_MagnoliaBridge_nativeOnAppBackgrounded(
+    env: *mut c_void,
+    cls: *mut c_void,
+) {
+    magnolia_android_jni_on_app_backgrounded(env, cls);
 }
 
 #[cfg(target_os = "android")]

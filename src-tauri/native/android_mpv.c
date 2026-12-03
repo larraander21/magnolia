@@ -87,10 +87,9 @@ static void bind_surface_to_mpv_locked(void) {
     LOGI("Bound Android Surface (%dx%d) to mpv", g_surface_w, g_surface_h);
 }
 
-// ── JNI callbacks invoked by Kotlin MagnoliaBridge ───────────────────────────
+// ── JNI callbacks invoked by Rust #[no_mangle] wrappers for MagnoliaBridge ───
 
-JNIEXPORT void JNICALL
-Java_com_chair_magnolia_MagnoliaBridge_nativeInitBridge(JNIEnv *env, jclass cls, jboolean is_tv) {
+void magnolia_android_jni_init_bridge(JNIEnv *env, jclass cls, jboolean is_tv) {
     JavaVM *vm = NULL;
     if ((*env)->GetJavaVM(env, &vm) != JNI_OK || !vm) {
         LOGE("Failed to acquire JavaVM");
@@ -113,8 +112,7 @@ Java_com_chair_magnolia_MagnoliaBridge_nativeInitBridge(JNIEnv *env, jclass cls,
     LOGI("nativeInitBridge complete (is_tv=%d, av_jni_set_java_vm=%d)", g_is_tv, av_rc);
 }
 
-JNIEXPORT void JNICALL
-Java_com_chair_magnolia_MagnoliaBridge_nativeAttachSurface(
+void magnolia_android_jni_attach_surface(
     JNIEnv *env,
     jclass cls,
     jobject surface,
@@ -145,8 +143,7 @@ Java_com_chair_magnolia_MagnoliaBridge_nativeAttachSurface(
     }
 }
 
-JNIEXPORT void JNICALL
-Java_com_chair_magnolia_MagnoliaBridge_nativeResizeSurface(
+void magnolia_android_jni_resize_surface(
     JNIEnv *env,
     jclass cls,
     jint width,
@@ -165,8 +162,7 @@ Java_com_chair_magnolia_MagnoliaBridge_nativeResizeSurface(
     pthread_mutex_unlock(&g_lock);
 }
 
-JNIEXPORT void JNICALL
-Java_com_chair_magnolia_MagnoliaBridge_nativeDetachSurface(JNIEnv *env, jclass cls) {
+void magnolia_android_jni_detach_surface(JNIEnv *env, jclass cls) {
     (void)cls;
     jobject old_ref = NULL;
     pthread_mutex_lock(&g_lock);
@@ -188,8 +184,7 @@ Java_com_chair_magnolia_MagnoliaBridge_nativeDetachSurface(JNIEnv *env, jclass c
     LOGI("Detached Android Surface from mpv");
 }
 
-JNIEXPORT void JNICALL
-Java_com_chair_magnolia_MagnoliaBridge_nativeOnAppBackgrounded(JNIEnv *env, jclass cls) {
+void magnolia_android_jni_on_app_backgrounded(JNIEnv *env, jclass cls) {
     (void)env;
     (void)cls;
     pthread_mutex_lock(&g_lock);
