@@ -573,6 +573,26 @@ impl TorrentManager {
             return Err(e.into());
         }
 
+        if cfg!(any(target_os = "android", target_os = "ios")) {
+            let wiped = remove_all_except(&download_dir, None);
+            if wiped > 0 {
+                println!("wiped {} leftover items from download_dir on startup", wiped);
+            }
+        }
+
+        let storage_cache_bytes: u64 = if cfg!(any(target_os = "android", target_os = "ios")) {
+            32 * 1024 * 1024
+        } else {
+            128 * 1024 * 1024
+        };
+
+        let streaming_disk_budget: Option<u64> =
+            if cfg!(any(target_os = "android", target_os = "ios")) {
+                Some(256 * 1024 * 1024)
+            } else {
+                None
+            };
+
         // No session persistence: librqbit would otherwise re-add every torrent
         // from previous runs *inside* Session::new (blocking app launch), and dev
         // runs that never exit cleanly accumulate torrents there forever. Nothing
@@ -595,8 +615,9 @@ impl TorrentManager {
             // keep recently written pieces in memory so the stream reads them back
             // without touching disk (librqbit 9 dropped its deferred write queue)
             default_storage_factory: Some(
-                WriteThroughCacheStorageFactory::new(128 * 1024 * 1024, FilesystemStorageFactory::default()).boxed(),
+                WriteThroughCacheStorageFactory::new(storage_cache_bytes, FilesystemStorageFactory::default()).boxed(),
             ),
+            streaming_disk_budget,
             trackers: DEFAULT_TRACKERS
                 .iter()
                 .filter_map(|t| url::Url::parse(t).ok())

@@ -25,10 +25,19 @@ use super::{ManagedTorrentHandle, TorrentMetadata};
 
 type StreamId = usize;
 
-// magnolia: 128 mb lookahead instead of 32 mb. once the window is claimed, idle peers fall
-// back to natural order from the start of the file, which after a mid-file seek fetches data
-// behind the playhead instead of ahead of it.
+// magnolia: 128 mb lookahead on desktop (96 mb on mobile/TV to fit comfortably inside the
+// 256 mb disk budget). once the window is claimed, desktop peers fall back to natural order
+// while disk-budgeted mobile/TV peers wait on new_pieces_notify as the window slides forward.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+const PER_STREAM_BUF_DEFAULT: u64 = 96 * 1024 * 1024;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const PER_STREAM_BUF_DEFAULT: u64 = 128 * 1024 * 1024;
+
+// magnolia: pieces pinned against eviction (container headers, SeekHead/Cues/moov index, and
+// a behind-playhead safety margin so concurrent reads and short rewinds stay on disk).
+const HEAD_PIN_BYTES: u64 = 6 * 1024 * 1024;
+const TAIL_PIN_BYTES: u64 = 4 * 1024 * 1024;
+const KEEP_BEHIND_BYTES: u64 = 24 * 1024 * 1024;
 
 // magnolia: pieces at the front of each stream that playback is waiting on; several peers
 // may download one of these together instead of leaving it to a single peer.
@@ -44,6 +53,21 @@ struct StreamState {
     waker: Option<Waker>,
 }
 
+fn piece_range_for_window<'a>(
+    start: u64,
+    end: u64,
+    lengths: &'a Lengths,
+) -> impl Iterator<Item = ValidPieceIndex> + use<'a> {
+    let dpl = lengths.default_piece_length();
+    let start_id: u32 = (start / dpl as u64).try_into().unwrap_or(0);
+    let end_id: u32 = if end > start {
+        end.div_ceil(dpl as u64).try_into().unwrap_or(start_id)
+    } else {
+        start_id
+    };
+    (start_id..end_id).filter_map(|i| lengths.validate_piece_index(i))
+}
+
 impl StreamState {
     fn current_piece(&self, lengths: &Lengths) -> Option<CurrentPiece> {
         lengths.compute_current_piece(self.position, self.file_abs_offset)
@@ -52,10 +76,7 @@ impl StreamState {
     fn queue<'a>(&self, lengths: &'a Lengths) -> impl Iterator<Item = ValidPieceIndex> + use<'a> {
         let start = self.file_abs_offset + self.position;
         let end = (start + self.lookahead).min(self.file_abs_offset + self.file_len);
-        let dpl = lengths.default_piece_length();
-        let start_id = (start / dpl as u64).try_into().unwrap();
-        let end_id = end.div_ceil(dpl as u64).try_into().unwrap();
-        (start_id..end_id).filter_map(|i| lengths.validate_piece_index(i))
+        piece_range_for_window(start, end, lengths)
     }
 }
 
@@ -63,6 +84,9 @@ impl StreamState {
 pub(crate) struct TorrentStreams {
     next_stream_id: AtomicUsize,
     streams: DashMap<StreamId, StreamState>,
+    // magnolia: last playback position per file_id -> (position, file_abs_offset, file_len)
+    // so brief gaps between HTTP range requests still preserve the active streaming window.
+    last_positions: DashMap<usize, (u64, u64, u64)>,
 }
 
 impl TorrentStreams {
@@ -77,7 +101,7 @@ impl TorrentStreams {
         }
     }
 
-    // Interleave 1st, 2nd etc pieces from each active stream in turn until they get 1/10th of the file .
+    // Interleave 1st, 2nd etc pieces from each active stream in turn.
     pub(crate) fn iter_next_pieces<'a>(
         &'a self,
         lengths: &'a Lengths,
@@ -100,7 +124,26 @@ impl TorrentStreams {
             }
         }
 
-        let mut all: Vec<_> = self.streams.iter().map(|s| s.queue(lengths)).collect();
+        let mut all: Vec<_> = if !self.streams.is_empty() {
+            self.streams
+                .iter()
+                .map(|s| {
+                    let start = s.file_abs_offset + s.position;
+                    let end = (start + s.lookahead).min(s.file_abs_offset + s.file_len);
+                    piece_range_for_window(start, end, lengths)
+                })
+                .collect()
+        } else {
+            self.last_positions
+                .iter()
+                .map(|entry| {
+                    let &(pos, f_off, f_len) = entry.value();
+                    let start = f_off + pos;
+                    let end = (start + PER_STREAM_BUF_DEFAULT).min(f_off + f_len);
+                    piece_range_for_window(start, end, lengths)
+                })
+                .collect()
+        };
 
         // Shuffle to decrease determinism and make queueing fairer.
         use rand::seq::SliceRandom;
@@ -111,6 +154,77 @@ impl TorrentStreams {
 
     pub(crate) fn is_streaming(&self) -> bool {
         !self.streams.is_empty()
+    }
+
+    pub(crate) fn has_stream_context(&self) -> bool {
+        !self.streams.is_empty() || !self.last_positions.is_empty()
+    }
+
+    /// magnolia: returns true if `piece_id` overlaps pinned head/tail metadata ranges or any
+    /// active/recent playback window `[pos - KEEP_BEHIND_BYTES, pos + lookahead)`.
+    pub(crate) fn is_piece_protected(
+        &self,
+        piece_id: ValidPieceIndex,
+        lengths: &Lengths,
+        file_infos: &crate::FileInfos,
+    ) -> bool {
+        let dpl = lengths.default_piece_length() as u64;
+        let p_start = piece_id.get() as u64 * dpl;
+        let p_end = p_start + lengths.piece_length(piece_id) as u64;
+        let overlaps = |w_start: u64, w_end: u64| -> bool { p_start < w_end && p_end > w_start };
+
+        for s in self.streams.iter() {
+            let f_start = s.file_abs_offset;
+            let f_end = f_start + s.file_len;
+            if overlaps(f_start, f_start + HEAD_PIN_BYTES.min(s.file_len)) {
+                return true;
+            }
+            if overlaps(f_end.saturating_sub(TAIL_PIN_BYTES), f_end) {
+                return true;
+            }
+            let win_start = f_start + s.position.saturating_sub(KEEP_BEHIND_BYTES);
+            let win_end = (f_start + s.position + s.lookahead).min(f_end);
+            if overlaps(win_start, win_end) {
+                return true;
+            }
+        }
+
+        for entry in self.last_positions.iter() {
+            let file_id = *entry.key();
+            let &(pos, f_start, f_len) = entry.value();
+            let f_end = f_start + f_len;
+            if overlaps(f_start, f_start + HEAD_PIN_BYTES.min(f_len)) {
+                return true;
+            }
+            if overlaps(f_end.saturating_sub(TAIL_PIN_BYTES), f_end) {
+                return true;
+            }
+            let has_live_stream = self.streams.iter().any(|s| s.file_id == file_id);
+            if !has_live_stream {
+                let win_start = f_start + pos.saturating_sub(KEEP_BEHIND_BYTES);
+                let win_end = (f_start + pos + PER_STREAM_BUF_DEFAULT).min(f_end);
+                if overlaps(win_start, win_end) {
+                    return true;
+                }
+            }
+        }
+
+        if self.streams.is_empty() && self.last_positions.is_empty() {
+            for fi in file_infos.iter() {
+                if fi.attrs.padding || fi.len == 0 {
+                    continue;
+                }
+                let f_start = fi.offset_in_torrent;
+                let f_end = f_start + fi.len;
+                if overlaps(f_start, f_start + HEAD_PIN_BYTES.min(fi.len))
+                    || overlaps(f_end.saturating_sub(TAIL_PIN_BYTES), f_end)
+                {
+                    return true;
+                }
+            }
+        }
+
+        false
     }
 
     pub(crate) fn critical_pieces(&self, lengths: &Lengths) -> Vec<ValidPieceIndex> {
@@ -146,7 +260,14 @@ impl TorrentStreams {
 
     fn drop_stream(&self, stream_id: StreamId) -> Option<StreamState> {
         debug!(stream_id, "dropping stream");
-        self.streams.remove(&stream_id).map(|s| s.1)
+        let removed = self.streams.remove(&stream_id).map(|s| s.1);
+        if let Some(ref s) = removed
+            && s.lookahead > HEAD_PIN_BYTES
+        {
+            self.last_positions
+                .insert(s.file_id, (s.position, s.file_abs_offset, s.file_len));
+        }
+        removed
     }
 
     pub(crate) fn streamed_file_ids(&self) -> impl Iterator<Item = usize> + '_ {
@@ -239,18 +360,37 @@ impl AsyncRead for FileStream {
         let buf = &mut buf[..bytes_to_read];
 
         let start = Instant::now();
-        poll_try_io!(poll_try_io!(self.torrent.shared.spawner.block_in_place(
-            || {
-                self.torrent.with_storage_and_file(
-                    self.file_id,
-                    |files, _fi| {
-                        files.pread_exact(self.file_id, self.position, buf)?;
-                        Ok::<_, anyhow::Error>(())
-                    },
-                    &self.metadata,
-                )
-            }
-        )));
+        let did_read = poll_try_io!(self.torrent.shared.spawner.block_in_place(|| {
+            self.torrent.with_state(|s| match s {
+                crate::ManagedTorrentState::Paused(p) => {
+                    if !p.chunk_tracker.get_have_pieces().as_slice()[current.id.get() as usize] {
+                        self.streams
+                            .register_waker(self.stream_id, cx.waker().clone());
+                        return Ok(false);
+                    }
+                    p.files.pread_exact(self.file_id, self.position, buf)?;
+                    Ok(true)
+                }
+                crate::ManagedTorrentState::Live(l) => {
+                    let _ppl = {
+                        let g = l.lock_read("poll_read_recheck");
+                        if !g.get_chunks()?.is_piece_have(current.id) {
+                            self.streams
+                                .register_waker(self.stream_id, cx.waker().clone());
+                            l.new_pieces_notify.notify_waiters();
+                            return Ok(false);
+                        }
+                        l.lock_read_piece(current.id)
+                    };
+                    l.files.pread_exact(self.file_id, self.position, buf)?;
+                    Ok(true)
+                }
+                s => anyhow::bail!("poll_read: invalid state: {}", s.name()),
+            })
+        }));
+        if !did_read {
+            return Poll::Pending;
+        }
 
         trace!(
             buflen = buf.len(),
@@ -334,6 +474,14 @@ impl ManagedTorrent {
         })
     }
 
+    fn notify_stream_moved(&self) {
+        self.with_state(|state| {
+            if let crate::ManagedTorrentState::Live(l) = state {
+                l.new_pieces_notify.notify_waiters();
+            }
+        });
+    }
+
     fn maybe_reconnect_needed_peers_for_file(&self, file_id: usize) -> bool {
         // If we have the full file, don't bother.
         if self.is_file_finished(file_id) {
@@ -394,6 +542,7 @@ impl ManagedTorrent {
                 lookahead: PER_STREAM_BUF_DEFAULT,
             },
         );
+        s.torrent.notify_stream_moved();
 
         debug!(stream_id = s.stream_id, file_id, "started stream");
 
@@ -411,13 +560,26 @@ impl FileStream {
     }
 
     fn set_position(&mut self, new_pos: u64) {
+        let old_pos = self.position;
         self.position = new_pos;
-        self.streams
-            .streams
-            .get_mut(&self.stream_id)
-            .unwrap()
-            .value_mut()
-            .position = new_pos;
+        let mut lookahead = PER_STREAM_BUF_DEFAULT;
+        if let Some(mut s) = self.streams.streams.get_mut(&self.stream_id) {
+            s.value_mut().position = new_pos;
+            lookahead = s.value().lookahead;
+        }
+        if lookahead > HEAD_PIN_BYTES {
+            self.streams.last_positions.insert(
+                self.file_id,
+                (new_pos, self.file_torrent_abs_offset, self.file_len),
+            );
+        }
+        let dpl = self.metadata.lengths().default_piece_length() as u64;
+        if dpl > 0
+            && (self.file_torrent_abs_offset + old_pos) / dpl
+                != (self.file_torrent_abs_offset + new_pos) / dpl
+        {
+            self.torrent.notify_stream_moved();
+        }
     }
 
     pub fn len(&self) -> u64 {

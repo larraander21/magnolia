@@ -152,7 +152,24 @@ impl PieceTracker {
     ///
     /// If `Stolen` is returned, the caller MUST call `peers.on_steal()` to notify
     /// the old peer and update counters.
-    pub fn acquire_piece<I, P, S>(&mut self, mut req: AcquireRequest<I, P, S>) -> AcquireResult
+    #[allow(dead_code)]
+    pub fn acquire_piece<I, P, S>(&mut self, req: AcquireRequest<I, P, S>) -> AcquireResult
+    where
+        I: Iterator<Item = ValidPieceIndex>,
+        P: Fn(ValidPieceIndex) -> bool,
+        S: Fn(ValidPieceIndex) -> bool,
+    {
+        self.acquire_piece_windowed(req, true)
+    }
+
+    /// magnolia: when `allow_natural_queue` is false (streaming disk-budget mode with an
+    /// active stream), peers only reserve pieces inside `priority_pieces` (the stream's
+    /// lookahead window + pinned head/tail pieces) instead of downloading the entire movie.
+    pub fn acquire_piece_windowed<I, P, S>(
+        &mut self,
+        mut req: AcquireRequest<I, P, S>,
+        allow_natural_queue: bool,
+    ) -> AcquireResult
     where
         I: Iterator<Item = ValidPieceIndex>,
         P: Fn(ValidPieceIndex) -> bool,
@@ -163,7 +180,7 @@ impl PieceTracker {
             return result;
         }
 
-        // 2. Try reserve from priority_pieces then queued pieces
+        // 2. Try reserve from priority_pieces then (if permitted) queued pieces
         // First check priority pieces that aren't already downloaded or in-flight
         for piece in &mut req.priority_pieces {
             if !self.chunks.is_piece_have(piece)
@@ -174,16 +191,18 @@ impl PieceTracker {
             }
         }
 
-        // Then check naturally ordered queued pieces
-        // Note: iter_queued_pieces only returns pieces in queue_pieces (not in-flight)
-        let queued: Vec<_> = self
-            .chunks
-            .iter_queued_pieces(req.file_priorities, req.file_infos)
-            .collect();
+        if allow_natural_queue {
+            // Then check naturally ordered queued pieces
+            // Note: iter_queued_pieces only returns pieces in queue_pieces (not in-flight)
+            let queued: Vec<_> = self
+                .chunks
+                .iter_queued_pieces(req.file_priorities, req.file_infos)
+                .collect();
 
-        for piece in queued {
-            if (req.peer_has_piece)(piece) {
-                return self.reserve_piece(piece, req.peer);
+            for piece in queued {
+                if (req.peer_has_piece)(piece) {
+                    return self.reserve_piece(piece, req.peer);
+                }
             }
         }
 
@@ -451,6 +470,14 @@ impl PieceTracker {
     /// Flush the have pieces bitfield to disk.
     pub fn flush_have_pieces(&mut self, flush_async: bool) -> anyhow::Result<()> {
         self.chunks.get_have_pieces_mut().flush(flush_async)
+    }
+
+    /// magnolia: evict a completed piece that is not currently in-flight.
+    pub fn evict_piece(&mut self, piece_id: ValidPieceIndex, file_infos: &FileInfos) -> Option<u64> {
+        if self.inflight.contains_key(&piece_id) {
+            return None;
+        }
+        self.chunks.evict_piece(piece_id, file_infos)
     }
 }
 
@@ -988,5 +1015,72 @@ mod tests {
             }
             _ => panic!("Expected Stolen, got {:?}", result),
         }
+    }
+
+    #[test]
+    fn test_windowed_acquire_and_evict_piece() {
+        let mut tracker = PieceTracker::new(make_test_chunk_tracker(8));
+        let file_infos = make_test_file_infos(8);
+        let file_priorities = make_default_file_priorities(&file_infos);
+        let lengths = *tracker.chunks().get_lengths();
+        let p = peer(1);
+
+        // Only piece 2 is in the streaming priority window; with allow_natural_queue = false,
+        // peer should reserve piece 2 and then stop (NOT fall through to pieces 0, 7, 1, ...).
+        let p2 = lengths.validate_piece_index(2).unwrap();
+        let res1 = tracker.acquire_piece_windowed(
+            AcquireRequest {
+                peer: p,
+                peer_avg_time: None,
+                priority_pieces: std::iter::once(p2),
+                file_priorities: &file_priorities,
+                file_infos: &file_infos,
+                peer_has_piece: |_| true,
+                can_steal: |_| true,
+            },
+            false,
+        );
+        assert_eq!(res1, AcquireResult::Reserved(p2));
+
+        let res2 = tracker.acquire_piece_windowed(
+            AcquireRequest {
+                peer: p,
+                peer_avg_time: None,
+                priority_pieces: std::iter::once(p2),
+                file_priorities: &file_priorities,
+                file_infos: &file_infos,
+                peer_has_piece: |_| true,
+                can_steal: |_| true,
+            },
+            false,
+        );
+        assert_eq!(res2, AcquireResult::NoneAvailable);
+
+        // Complete piece 2, update file bytes, then evict it and verify invariants + re-acquisition.
+        let _ = tracker.take_inflight(p2);
+        tracker.mark_piece_hash_ok(p2);
+        tracker.update_file_have_on_piece_completed(p2, 0, &file_infos[0]);
+        assert_eq!(tracker.chunks().get_hns().have_bytes, 16384);
+        assert_eq!(tracker.chunks().per_file_have_bytes()[0], 16384);
+
+        let freed = tracker.evict_piece(p2, &file_infos);
+        assert_eq!(freed, Some(16384));
+        assert!(!tracker.chunks().is_piece_have(p2));
+        assert_eq!(tracker.chunks().get_hns().have_bytes, 0);
+        assert_eq!(tracker.chunks().per_file_have_bytes()[0], 0);
+
+        let res3 = tracker.acquire_piece_windowed(
+            AcquireRequest {
+                peer: p,
+                peer_avg_time: None,
+                priority_pieces: std::iter::once(p2),
+                file_priorities: &file_priorities,
+                file_infos: &file_infos,
+                peer_has_piece: |_| true,
+                can_steal: |_| true,
+            },
+            false,
+        );
+        assert_eq!(res3, AcquireResult::Reserved(p2));
     }
 }

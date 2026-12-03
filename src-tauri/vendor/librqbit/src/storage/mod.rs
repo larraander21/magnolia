@@ -168,6 +168,16 @@ pub trait TorrentStorage: Send + Sync {
     fn on_piece_completed(&self, _piece_index: ValidPieceIndex) -> anyhow::Result<()> {
         Ok(())
     }
+
+    /// magnolia: release physical storage (RAM cache + sparse filesystem blocks) for an
+    /// already-watched piece evicted under a streaming disk budget.
+    fn evict_piece(
+        &self,
+        _piece_index: ValidPieceIndex,
+        _metadata: &TorrentMetadata,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
 }
 
 impl<U: TorrentStorage + ?Sized> TorrentStorage for Box<U> {
@@ -205,5 +215,13 @@ impl<U: TorrentStorage + ?Sized> TorrentStorage for Box<U> {
 
     fn on_piece_completed(&self, piece_id: ValidPieceIndex) -> anyhow::Result<()> {
         (**self).on_piece_completed(piece_id)
+    }
+
+    fn evict_piece(
+        &self,
+        piece_id: ValidPieceIndex,
+        metadata: &TorrentMetadata,
+    ) -> anyhow::Result<()> {
+        (**self).evict_piece(piece_id, metadata)
     }
 }

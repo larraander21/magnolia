@@ -303,12 +303,22 @@
     selectedMedia = media;
   }
 
+  function scheduleMobileExitWipe() {
+    if (!isMobile) return;
+    setTimeout(() => {
+      if (!showVideoPlayer) {
+        invoke("wipe_all_torrent_files").catch(() => {});
+      }
+    }, 180);
+  }
+
   // props stay set on close: the player reads them live, both right after
   // dispatching close (to open the next episode) and in its final save
   function closeVideoPlayer() {
     pipMode = false;
     showVideoPlayer = false;
     clearAutoPlay();
+    scheduleMobileExitWipe();
   }
 
   function backFromVideoPlayer() {
@@ -316,6 +326,7 @@
     pipMode = false;
     showVideoPlayer = false;
     clearAutoPlay();
+    scheduleMobileExitWipe();
     // selectedMedia should still be set, so it will show the detail page
   }
 

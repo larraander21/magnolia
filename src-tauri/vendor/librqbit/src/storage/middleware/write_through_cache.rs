@@ -218,4 +218,13 @@ impl<U: TorrentStorage> TorrentStorage for WriteThroughCacheStorage<U> {
     ) -> anyhow::Result<()> {
         self.underlying.init(shared, metadata)
     }
+
+    fn evict_piece(
+        &self,
+        piece_index: ValidPieceIndex,
+        metadata: &TorrentMetadata,
+    ) -> anyhow::Result<()> {
+        self.lru.write().pop(&piece_index);
+        self.underlying.evict_piece(piece_index, metadata)
+    }
 }

@@ -198,7 +198,7 @@ pub struct TorrentStateLive {
     peer_queue_tx: UnboundedSender<SocketAddr>,
 
     finished_notify: Notify,
-    new_pieces_notify: Notify,
+    pub(crate) new_pieces_notify: Notify,
 
     down_speed_estimator: SpeedEstimator,
     up_speed_estimator: SpeedEstimator,
@@ -689,6 +689,15 @@ impl TorrentStateLive {
         TimedExistence::new(timeit(reason, || self._locked.write()), reason)
     }
 
+    pub(crate) fn lock_read_piece(
+        &self,
+        piece_id: ValidPieceIndex,
+    ) -> Option<RwLockReadGuard<'_, ()>> {
+        self.per_piece_locks
+            .get(piece_id.get_usize())
+            .map(|l| l.read())
+    }
+
     fn set_peer_live(&self, handle: PeerHandle, h: Handshake, connection_kind: ConnectionKind) {
         self.peers.with_peer_mut(handle, "set_peer_live", |p| {
             p.connecting_to_live(h.peer_id, &self.peers, connection_kind);
@@ -882,9 +891,114 @@ impl TorrentStateLive {
                 // There is not point being connected to peers that have all the torrent, when
                 // we don't need anything from them, and they don't need anything from us.
                 self.disconnect_all_peers_that_have_full_torrent();
+                self.maybe_evict_streaming_pieces(false);
+                return Ok(());
             }
         }
+        drop(g);
+        self.maybe_evict_streaming_pieces(false);
         Ok(())
+    }
+
+    /// magnolia: enforce `streaming_disk_budget` (and a minimum free-space reserve on the
+    /// partition) by evicting completed pieces outside the active playback window and
+    /// punching sparse holes to return physical 4 KiB blocks to the OS.
+    fn maybe_evict_streaming_pieces(&self, emergency: bool) -> u64 {
+        const MIN_FREE_DISK_RESERVE: u64 = 160 * 1024 * 1024;
+        const MIN_WORKING_BUDGET: u64 = 48 * 1024 * 1024;
+
+        let Some(configured_budget) = self.shared.options.streaming_disk_budget else {
+            return 0;
+        };
+
+        let approx_have = self.stats.have_bytes.load(Ordering::Relaxed);
+        let avail_disk = free_disk_bytes(&self.shared.options.output_folder);
+
+        let effective_budget = if emergency {
+            MIN_WORKING_BUDGET
+        } else if let Some(avail) = avail_disk
+            && avail < MIN_FREE_DISK_RESERVE
+        {
+            let deficit = MIN_FREE_DISK_RESERVE - avail;
+            configured_budget
+                .min(approx_have.saturating_sub(deficit))
+                .max(MIN_WORKING_BUDGET)
+        } else {
+            configured_budget.max(MIN_WORKING_BUDGET)
+        };
+
+        if !emergency && approx_have <= effective_budget {
+            return 0;
+        }
+
+        let target_bytes = if emergency {
+            MIN_WORKING_BUDGET
+        } else {
+            (effective_budget * 3 / 4).max(MIN_WORKING_BUDGET)
+        };
+
+        let mut to_punch = Vec::new();
+        let mut total_freed: u64 = 0;
+
+        {
+            let mut g = self.lock_write("maybe_evict_streaming_pieces");
+            let Ok(mut have_bytes) = g.get_chunks().map(|c| c.get_hns().have_bytes) else {
+                return 0;
+            };
+            if !emergency && have_bytes <= effective_budget {
+                return 0;
+            }
+
+            let total_pieces = self.lengths.total_pieces();
+            for raw_id in 0..total_pieces {
+                if have_bytes <= target_bytes {
+                    break;
+                }
+                let Some(p) = self.lengths.validate_piece_index(raw_id) else {
+                    continue;
+                };
+                let is_have = g
+                    .get_chunks()
+                    .map(|c| c.is_piece_have(p))
+                    .unwrap_or(false);
+                if !is_have {
+                    continue;
+                }
+                if self
+                    .streams
+                    .is_piece_protected(p, &self.lengths, &self.metadata.file_infos)
+                {
+                    continue;
+                }
+                let Some(ppl_guard) = self.per_piece_locks[p.get_usize()].try_write() else {
+                    continue;
+                };
+                if let Ok(pieces) = g.get_pieces_mut()
+                    && let Some(freed) = pieces.evict_piece(p, &self.metadata.file_infos)
+                {
+                    have_bytes = have_bytes.saturating_sub(freed);
+                    total_freed += freed;
+                    self.stats.have_bytes.fetch_sub(freed, Ordering::Relaxed);
+                    to_punch.push((p, ppl_guard));
+                }
+            }
+        }
+
+        let evicted_count = to_punch.len();
+        for (p, _ppl_guard) in to_punch {
+            if let Err(e) = self.files.evict_piece(p, &self.metadata) {
+                debug!(piece = p.get(), "evict_piece hole punch failed: {e:#}");
+            }
+        }
+        if evicted_count > 0 {
+            debug!(
+                id = self.shared.id,
+                evicted_count,
+                freed_mb = total_freed / (1024 * 1024),
+                "evicted watched streaming pieces to reclaim disk space"
+            );
+        }
+        total_freed
     }
 
     fn disconnect_all_peers_that_have_full_torrent(&self) {
@@ -1150,6 +1264,13 @@ impl PeerConnectionHandler for &'_ PeerHandler {
     }
 
     fn read_chunk(&self, chunk: &ChunkInfo, buf: &mut [u8]) -> anyhow::Result<()> {
+        let _ppl = {
+            let g = self.state.lock_read("read_chunk_recheck");
+            if !g.get_chunks()?.is_chunk_ready_to_upload(chunk) {
+                anyhow::bail!("piece {} was evicted before upload", chunk.piece_index);
+            }
+            self.state.lock_read_piece(chunk.piece_index)
+        };
         self.state.file_ops().read_chunk(self.addr, chunk, buf)
     }
 
@@ -1436,19 +1557,30 @@ impl PeerHandler {
                     ..
                 } = &mut **g;
                 let pieces = pieces.as_mut().ok_or(Error::ChunkTrackerEmpty)?;
-                let result = pieces.acquire_piece(AcquireRequest {
-                    peer: self.addr,
-                    peer_avg_time: self.counters.average_piece_download_time(),
-                    priority_pieces: self.state.streams.iter_next_pieces(&self.state.lengths),
-                    file_priorities,
-                    file_infos: &self.state.metadata.file_infos,
-                    peer_has_piece: |p| bf.get(p.get() as usize).map(|v| *v) == Some(true),
-                    can_steal: |p| {
-                        self.state.per_piece_locks[p.get_usize()]
-                            .try_write()
-                            .is_some()
+                const WARM_PREFETCH_CAP_BYTES: u64 = 48 * 1024 * 1024;
+                let allow_natural_queue = match self.state.shared.options.streaming_disk_budget {
+                    None => true,
+                    Some(_) => {
+                        !self.state.streams.has_stream_context()
+                            && pieces.chunks().get_hns().have_bytes < WARM_PREFETCH_CAP_BYTES
+                    }
+                };
+                let result = pieces.acquire_piece_windowed(
+                    AcquireRequest {
+                        peer: self.addr,
+                        peer_avg_time: self.counters.average_piece_download_time(),
+                        priority_pieces: self.state.streams.iter_next_pieces(&self.state.lengths),
+                        file_priorities,
+                        file_infos: &self.state.metadata.file_infos,
+                        peer_has_piece: |p| bf.get(p.get() as usize).map(|v| *v) == Some(true),
+                        can_steal: |p| {
+                            self.state.per_piece_locks[p.get_usize()]
+                                .try_write()
+                                .is_some()
+                        },
                     },
-                });
+                    allow_natural_queue,
+                );
 
                 match result {
                     AcquireResult::Reserved(piece) => {
@@ -1971,10 +2103,40 @@ impl PeerHandler {
             // the write is finished.
             //
 
+            let mut ppl_guard = ppl_guard;
             if !cfg!(feature = "_disable_disk_write_net_benchmark") {
-                match state.file_ops().write_chunk(addr, piece, chunk_info) {
-                    Ok(()) => {}
-                    Err(e) => {
+                if let Err(first_err) = state.file_ops().write_chunk(addr, piece, chunk_info) {
+                    let mut final_err = Some(first_err);
+                    if state.shared.options.streaming_disk_budget.is_some() {
+                        drop(ppl_guard);
+                        let freed = state.maybe_evict_streaming_pieces(true);
+                        let reacquired = {
+                            let g = state.lock_read("check_steal_retry");
+                            let ppl = state
+                                .per_piece_locks
+                                .get(piece.index as usize)
+                                .map(|l| l.read());
+                            match g.get_pieces()?.get_inflight(chunk_info.piece_index) {
+                                Some(inflight) if inflight.is_downloading(addr) => Some(ppl),
+                                _ => None,
+                            }
+                        };
+                        match reacquired {
+                            Some(new_ppl) => {
+                                ppl_guard = new_ppl;
+                                if freed > 0
+                                    && state
+                                        .file_ops()
+                                        .write_chunk(addr, piece, chunk_info)
+                                        .is_ok()
+                                {
+                                    final_err = None;
+                                }
+                            }
+                            None => return Ok(()),
+                        }
+                    }
+                    if let Some(e) = final_err {
                         error!(
                             id = state.shared.id,
                             info_hash = ?state.shared.info_hash,
@@ -1982,8 +2144,9 @@ impl PeerHandler {
                         );
                         return state.on_fatal_error(e);
                     }
-                };
+                }
             }
+            let _ = &ppl_guard;
 
             let full_piece_download_time = {
                 let mut g = state.lock_write("mark_chunk_downloaded");
@@ -2203,4 +2366,26 @@ fn format_peer_client_name(value: &ByteBuf<'_>) -> Option<String> {
     }
 
     Some(client_name)
+}
+
+#[cfg(unix)]
+fn free_disk_bytes(path: &std::path::Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c_path.as_ptr(), &mut st) } == 0 {
+        let block_size = if st.f_frsize > 0 {
+            st.f_frsize as u64
+        } else {
+            st.f_bsize as u64
+        };
+        Some((st.f_bavail as u64).saturating_mul(block_size))
+    } else {
+        None
+    }
+}
+
+#[cfg(not(unix))]
+fn free_disk_bytes(_path: &std::path::Path) -> Option<u64> {
+    None
 }
