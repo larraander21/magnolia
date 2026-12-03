@@ -68,7 +68,12 @@ jobs:
                       }
                   }
               }
-              repos.addFirst(repos.maven { url = URI.create(googleCentralMirror) })
+              if (repos.findByName("GoogleMavenCentralMirror") == null) {
+                  repos.maven {
+                      name = "GoogleMavenCentralMirror"
+                      url = URI.create(googleCentralMirror)
+                  }
+              }
           }
           gradle.beforeSettings { settings ->
               rewriteRepos(settings.pluginManagement.repositories)
