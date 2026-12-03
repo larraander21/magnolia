@@ -3369,4 +3369,37 @@ html.android .zoom-submenu {
     background: rgba(14, 14, 18, 0.92);
 }
 
+.android-direct-subtitles {
+    position: absolute;
+    left: 6%;
+    right: 6%;
+    bottom: max(56px, calc(32px + var(--safe-bottom)));
+    z-index: 6;
+    pointer-events: none;
+    text-align: center;
+    line-height: 1.35;
+    font-weight: 600;
+}
 
+.android-direct-subtitles-text {
+    display: inline-block;
+    white-space: pre-line;
+    padding: 3px 10px;
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.58);
+    text-shadow:
+        0 1px 3px rgba(0, 0, 0, 0.95),
+        0 0 8px rgba(0, 0, 0, 0.85);
+}
+
+.stats-diagnostics {
+    margin-top: 6px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.05);
+    color: rgba(255, 200, 140, 0.92);
+    font-family: 'Geist Mono Variable', monospace;
+    font-size: 10px;
+    line-height: 1.35;
+    word-break: break-word;
+}

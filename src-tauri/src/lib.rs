@@ -62,15 +62,18 @@ fn video_scaling_mode() -> Option<&'static str> {
     None
 }
 
-/// What draws the video, for the statistics panel (Linux only).
+/// What draws the video, for the statistics panel (Linux & Android).
 #[derive(serde::Serialize)]
 struct VideoRendererInfo {
-    /// "OpenGL", "Software" or "Native (Wayland)".
+    /// "OpenGL", "Software", "Native (Wayland)", or Android VO mode.
     renderer: String,
-    /// GPU named by the GL context, when rendering with OpenGL.
+    /// GPU or device info string.
     gpu: Option<String>,
     /// mpv's active hardware decoder, or None for software decoding.
     hwdec: Option<String>,
+    /// Recent mpv warning/error log lines (Android diagnostics).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    diagnostics: Option<String>,
 }
 
 #[tauri::command]
@@ -90,13 +93,126 @@ fn video_renderer_info(state: State<'_, AppState>) -> Option<VideoRendererInfo> 
             .ok()
             .and_then(|mpv| mpv.get_property_string("hwdec-current").ok())
             .filter(|v| !v.is_empty() && v != "no");
-        Some(VideoRendererInfo { renderer, gpu, hwdec })
+        Some(VideoRendererInfo {
+            renderer,
+            gpu,
+            hwdec,
+            diagnostics: None,
+        })
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "android")]
+    {
+        let mode_label = match unsafe { mpv::ffi::magnolia_android_get_video_mode() } {
+            1 => "Direct HW",
+            2 => "Safe SW",
+            _ => "GPU",
+        };
+        let (current_vo, hwdec) = state
+            .mpv_player
+            .lock()
+            .ok()
+            .map(|mpv| {
+                let vo = mpv
+                    .get_property_string("current-vo")
+                    .ok()
+                    .filter(|v| !v.is_empty());
+                let hw = mpv
+                    .get_property_string("hwdec-current")
+                    .ok()
+                    .filter(|v| !v.is_empty() && v != "no");
+                (vo, hw)
+            })
+            .unwrap_or((None, None));
+        let renderer = match current_vo {
+            Some(vo) => format!("{mode_label} ({vo})"),
+            None => format!("{mode_label} (vo=none)"),
+        };
+        let gpu = unsafe {
+            let ptr = mpv::ffi::magnolia_android_get_device_info();
+            if ptr.is_null() {
+                None
+            } else {
+                let s = std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned();
+                mpv::ffi::magnolia_android_free_str(ptr);
+                Some(s)
+            }
+        };
+        let diagnostics = mpv::event_loop::last_android_mpv_diagnostics();
+        Some(VideoRendererInfo {
+            renderer,
+            gpu,
+            hwdec,
+            diagnostics,
+        })
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     {
         let _ = state;
         None
     }
+}
+
+#[tauri::command]
+fn get_android_video_mode() -> String {
+    #[cfg(target_os = "android")]
+    {
+        match unsafe { mpv::ffi::magnolia_android_get_video_mode() } {
+            1 => "direct".to_string(),
+            2 => "software".to_string(),
+            _ => "gpu".to_string(),
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        "gpu".to_string()
+    }
+}
+
+#[tauri::command]
+async fn set_android_video_mode(
+    state: State<'_, AppState>,
+    mode: String,
+) -> Result<String, String> {
+    let normalized = match mode.to_lowercase().as_str() {
+        "direct" | "mediacodec_embed" => "direct",
+        "software" | "sw" => "software",
+        _ => "gpu",
+    };
+    #[cfg(target_os = "android")]
+    {
+        let mode_int: std::os::raw::c_int = match normalized {
+            "direct" => 1,
+            "software" => 2,
+            _ => 0,
+        };
+        let mpv = state.mpv_player.clone();
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let guard = mpv.lock().map_err(|e| e.to_string())?;
+            let has_file = guard
+                .get_property_string("path")
+                .map(|p| !p.is_empty())
+                .unwrap_or(false);
+            if has_file {
+                // Temporarily disable video track so mpv cleanly tears down the old VO/decoder
+                // before switching between vo=gpu and vo=mediacodec_embed.
+                guard.set_option_string("vid", "no");
+            }
+            unsafe {
+                mpv::ffi::magnolia_android_set_video_mode(mode_int);
+            }
+            if has_file {
+                guard.set_option_string("vid", "auto");
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = state;
+    }
+    Ok(normalized.to_string())
 }
 
 #[tauri::command]
@@ -1200,6 +1316,8 @@ pub fn run() {
             load_file,
             video_scaling_mode,
             video_renderer_info,
+            get_android_video_mode,
+            set_android_video_mode,
             cycle_pause,
             seek_video,
             mpv_run_command,

@@ -13,6 +13,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.Surface
 import android.view.TextureView
@@ -37,10 +38,14 @@ import org.json.JSONObject
 class MainActivity : TauriActivity() {
     override val handleBackNavigation: Boolean = false
 
+    private var mpvContainer: FrameLayout? = null
     private var mpvTextureView: TextureView? = null
     private var mpvSurface: Surface? = null
     private var activeWebView: WebView? = null
     private var isTvDevice: Boolean = false
+    private var directVideoMode: Boolean = false
+    private var videoWidth: Int = 0
+    private var videoHeight: Int = 0
     private var folderPickerLauncher: ActivityResultLauncher<Uri?>? = null
     private var pendingFolderCallback: ((Uri?) -> Unit)? = null
 
@@ -160,8 +165,8 @@ class MainActivity : TauriActivity() {
         // Load libmpv and the Rust library and initialize JNI + TLS verifier BEFORE
         // TauriActivity/WryActivity launches Rust setup() and any HTTPS calls.
         isTvDevice = detectAndroidTv()
-        val preferSwDecode = detectPreferSoftwareDecode()
-        MagnoliaBridge.initNative(this, applicationContext, isTvDevice, preferSwDecode)
+        directVideoMode = detectPreferDirectMediaCodec()
+        MagnoliaBridge.initNative(this, applicationContext, isTvDevice, directVideoMode)
 
         folderPickerLauncher = registerForActivityResult(
             ActivityResultContracts.OpenDocumentTree()
@@ -221,6 +226,7 @@ class MainActivity : TauriActivity() {
                 )
                 setBackgroundColor(Color.BLACK)
             }
+            mpvContainer = container
 
             // Use TextureView (not SurfaceView) so mpv renders inside the normal View hierarchy
             // cleanly underneath the transparent WebView with zero SurfaceFlinger hole-punch
@@ -228,7 +234,8 @@ class MainActivity : TauriActivity() {
             val textureView = TextureView(this).apply {
                 layoutParams = FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.MATCH_PARENT
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    Gravity.CENTER
                 )
                 isOpaque = true
                 isFocusable = false
@@ -251,6 +258,11 @@ class MainActivity : TauriActivity() {
                     FrameLayout.LayoutParams.MATCH_PARENT
                 )
             )
+            container.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or_, ob ->
+                if ((r - l) != (or_ - ol) || (b - t) != (ob - ot)) {
+                    updateVideoLayout()
+                }
+            }
             super.setContentView(container)
 
             ViewCompat.setOnApplyWindowInsetsListener(container) { _, insets ->
@@ -378,16 +390,85 @@ class MainActivity : TauriActivity() {
         return false
     }
 
-    private fun detectPreferSoftwareDecode(): Boolean {
-        val hw = "${Build.HARDWARE} ${Build.BOARD} ${Build.DEVICE} ${Build.MODEL}".lowercase()
-        // Unisoc / Spreadtrum MediaCodec (e.g. Moto G20 XT2128 / ums512 / sp9863 / sc9863)
-        // commonly outputs vendor YUV formats that fail mediacodec-copy (black screen + audio).
+    fun updateVideoLayout(directMode: Boolean? = null, width: Int? = null, height: Int? = null) {
+        runOnUiThread {
+            if (directMode != null) directVideoMode = directMode
+            if (width != null) videoWidth = width
+            if (height != null) videoHeight = height
+
+            val tv = mpvTextureView ?: return@runOnUiThread
+            val container = mpvContainer ?: return@runOnUiThread
+            val cw = container.width
+            val ch = container.height
+
+            val targetW: Int
+            val targetH: Int
+            if (!directVideoMode || videoWidth <= 0 || videoHeight <= 0 || cw <= 0 || ch <= 0) {
+                targetW = FrameLayout.LayoutParams.MATCH_PARENT
+                targetH = FrameLayout.LayoutParams.MATCH_PARENT
+            } else {
+                val videoAspect = videoWidth.toDouble() / videoHeight.toDouble()
+                val containerAspect = cw.toDouble() / ch.toDouble()
+                if (videoAspect > containerAspect) {
+                    targetW = cw
+                    targetH = (cw / videoAspect).toInt().coerceAtLeast(1)
+                } else {
+                    targetH = ch
+                    targetW = (ch * videoAspect).toInt().coerceAtLeast(1)
+                }
+            }
+
+            val cur = tv.layoutParams as? FrameLayout.LayoutParams
+            if (cur == null || cur.width != targetW || cur.height != targetH || cur.gravity != Gravity.CENTER) {
+                tv.layoutParams = FrameLayout.LayoutParams(targetW, targetH, Gravity.CENTER)
+            }
+        }
+    }
+
+    private fun readSystemProperty(key: String): String {
+        return try {
+            val cls = Class.forName("android.os.SystemProperties")
+            val get = cls.getMethod("get", String::class.java, String::class.java)
+            (get.invoke(null, key, "") as? String) ?: ""
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    private fun detectPreferDirectMediaCodec(): Boolean {
+        if (isTvDevice) return false
+        val platform = readSystemProperty("ro.board.platform")
+        val soc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL else ""
+        val hw = listOf(
+            Build.HARDWARE,
+            Build.BOARD,
+            Build.DEVICE,
+            Build.MODEL,
+            Build.PRODUCT,
+            platform,
+            soc
+        ).joinToString(" ").lowercase()
+        val manufacturer = Build.MANUFACTURER.lowercase()
+        val device = Build.DEVICE.lowercase()
+
+        // Unisoc / Spreadtrum SoCs (e.g. Moto G20 XT2128 / codename "java" / ums512 / Mali-G52)
+        // struggle with in-process OpenGL vo=gpu alongside Chromium WebView (black video + white
+        // boxes). Direct MediaCodec rendering (vo=mediacodec_embed + hwdec=mediacodec) bypasses
+        // OpenGL completely for smooth 60fps hardware playback with zero WebView GPU contention.
         return hw.contains("ums") ||
             hw.contains("sprd") ||
             hw.contains("unisoc") ||
             hw.contains("sp98") ||
             hw.contains("sc98") ||
+            hw.contains("s9863") ||
+            hw.contains("t610") ||
+            hw.contains("t612") ||
+            hw.contains("t606") ||
+            hw.contains("t700") ||
+            hw.contains("xt2128") ||
             hw.contains("moto g(20)") ||
-            hw.contains("moto g20")
+            hw.contains("moto g20") ||
+            hw.contains("moto g²⁰") ||
+            (manufacturer.contains("motorola") && device == "java")
     }
 }

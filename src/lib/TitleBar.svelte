@@ -91,7 +91,13 @@
     </div>
   {:else}
     <div class="titlebar-left">
-      <button type="button" class="logo-btn" on:click={goHome} aria-label="Home">
+      <button
+        type="button"
+        class="logo-btn"
+        tabindex={isAndroidTV ? -1 : undefined}
+        on:click={goHome}
+        aria-label="Home"
+      >
         <span class="logo"></span>
       </button>
       {#if !immersive}

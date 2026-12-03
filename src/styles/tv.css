@@ -108,16 +108,28 @@ html.tv .video-player .play-btn {
   height: 48px;
 }
 
+html.tv .video-player .player-track-dropdown,
 html.tv .video-player .player-menu,
-html.tv .video-player .submenu {
+html.tv .video-player .submenu,
+html.tv .video-player .settings-submenu,
+html.tv .video-player .stats-submenu,
+html.tv .video-player .zoom-submenu {
   min-width: 310px;
+  max-height: calc(100vh - 132px) !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
 }
 
 html.tv .video-player .player-track-dropdown button.player-track-option,
 html.tv .video-player .submenu button.player-track-option {
   width: 100%;
   height: auto;
-  min-height: 44px;
+  min-height: 38px;
+  padding: 8px 12px;
+}
+
+html.tv .video-player .player-menu .speed-item {
+  padding: 8px 12px;
 }
 
 /* Hide desktop window handles on TV */

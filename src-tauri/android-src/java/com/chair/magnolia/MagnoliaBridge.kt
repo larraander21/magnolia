@@ -164,17 +164,6 @@ object MagnoliaBridge {
         isImmersive = hidden
         val activity = activityRef?.get() ?: return
         activity.runOnUiThread {
-            // On Android phones (especially Mali/Unisoc GPUs like Moto G20), running a
-            // hardware-accelerated transparent WebView over an active OpenGL TextureView
-            // causes Chromium Skia layers to corrupt into solid white boxes while playing.
-            // Software layer for the lightweight player HUD avoids all EGL contention, and
-            // hardware acceleration is restored immediately when leaving the player.
-            if (!isTvDevice) {
-                webViewRef?.get()?.setLayerType(
-                    if (hidden) android.view.View.LAYER_TYPE_SOFTWARE else android.view.View.LAYER_TYPE_HARDWARE,
-                    null
-                )
-            }
             val controller = WindowInsetsControllerCompat(activity.window, activity.window.decorView)
             if (hidden) {
                 controller.systemBarsBehavior =
@@ -185,6 +174,21 @@ object MagnoliaBridge {
             }
             activity.window.decorView.postDelayed({ syncSafeArea() }, 180)
         }
+    }
+
+    @JvmStatic
+    fun setDirectVideoMode(direct: Boolean) {
+        activityRef?.get()?.updateVideoLayout(directMode = direct)
+    }
+
+    @JvmStatic
+    fun setVideoSize(width: Int, height: Int) {
+        activityRef?.get()?.updateVideoLayout(width = width, height = height)
+    }
+
+    @JvmStatic
+    fun getDeviceInfo(): String {
+        return "${Build.MODEL} (${Build.HARDWARE} · ${Build.BOARD} · ${Build.DEVICE}, API ${Build.VERSION.SDK_INT})"
     }
 
     @JvmStatic

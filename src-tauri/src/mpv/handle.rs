@@ -164,22 +164,28 @@ impl MpvHandle {
         }
 
         // Android: initialize with vo=null + force-window=no; Kotlin's TextureView binds
-        // its Surface via `wid` and switches vo=gpu once onSurfaceTextureAvailable fires.
-        // Note: vo=gpu requires hwdec=mediacodec-copy (zero-copy mediacodec only works with
-        // vo=mediacodec_embed and outputs black frames under vo=gpu).
+        // its Surface via `wid` and activates either:
+        //   0 = GPU (vo=gpu + hwdec=mediacodec-copy) — Fire TV & modern Android phones
+        //   1 = Direct HW (vo=mediacodec_embed + hwdec=mediacodec) — Unisoc / Moto G20 (zero OpenGL)
+        //   2 = Safe SW (vo=gpu + gpu-dumb-mode=yes + hwdec=no) — universal codec fallback
         #[cfg(target_os = "android")]
         {
             use tauri::Manager;
-            let prefer_sw = unsafe { super::ffi::magnolia_android_prefer_sw_decode() != 0 };
+            let video_mode = unsafe { super::ffi::magnolia_android_get_video_mode() };
             set_str("vo", "null");
             set_str("force-window", "no");
-            set_str("gpu-api", "opengl");
-            set_str("gpu-context", "android");
-            set_str("opengl-es", "yes");
-            set_str("fbo-format", "rgba8");
-            set_str("opengl-pbo", "no");
-            set_str("dither-depth", "no");
-            set_str("hwdec", if prefer_sw { "no" } else { "mediacodec-copy" });
+            if video_mode == 1 {
+                set_str("hwdec", "mediacodec");
+            } else {
+                set_str("gpu-api", "opengl");
+                set_str("gpu-context", "android");
+                set_str("opengl-es", "yes");
+                set_str("gpu-dumb-mode", if video_mode == 2 { "yes" } else { "no" });
+                set_str("fbo-format", "rgba8");
+                set_str("opengl-pbo", "no");
+                set_str("dither-depth", "no");
+                set_str("hwdec", if video_mode == 2 { "no" } else { "mediacodec-copy" });
+            }
             set_str("hwdec-codecs", "all");
             set_str("ao", "audiotrack,opensles");
             set_str("video-rotate", "no");

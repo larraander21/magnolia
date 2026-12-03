@@ -75,6 +75,9 @@
         <span class="stats-label">Decoder</span>
         <span class="stats-video-value">{renderer.hwdec ?? "Software"}</span>
       </div>
+      {#if renderer.diagnostics}
+        <div class="stats-diagnostics">{renderer.diagnostics}</div>
+      {/if}
     </div>
   {/if}
 

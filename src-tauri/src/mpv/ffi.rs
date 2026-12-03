@@ -420,7 +420,10 @@ unsafe extern "C" {
     pub(crate) fn magnolia_android_stage_content_uri(uri: *const c_char) -> *mut c_char;
     pub(crate) fn magnolia_android_free_str(ptr: *mut c_char);
     pub(crate) fn magnolia_android_is_tv() -> c_int;
-    pub(crate) fn magnolia_android_prefer_sw_decode() -> c_int;
+    pub(crate) fn magnolia_android_get_video_mode() -> c_int;
+    pub(crate) fn magnolia_android_set_video_mode(mode: c_int);
+    pub(crate) fn magnolia_android_set_video_size(width: c_int, height: c_int);
+    pub(crate) fn magnolia_android_get_device_info() -> *mut c_char;
     pub(crate) fn magnolia_android_exit_app();
     pub(crate) fn magnolia_android_log(is_error: c_int, msg: *const c_char);
 
@@ -428,7 +431,7 @@ unsafe extern "C" {
         env: *mut c_void,
         cls: *mut c_void,
         is_tv: u8,
-        prefer_sw_decode: u8,
+        prefer_direct_video: u8,
     );
     fn magnolia_android_jni_attach_surface(
         env: *mut c_void,

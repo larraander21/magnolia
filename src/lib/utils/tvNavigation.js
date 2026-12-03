@@ -48,9 +48,10 @@ const MODAL_SCOPE_SELECTORS = [
   ".view-all-overlay",
 ];
 
-// Hover-only overlay buttons inside movie/show tiles that should NOT steal TV focus
-// from the tile itself (pressing Select on a tile opens MediaDetail with big TV actions).
-const TV_SKIP_SELECTOR = ".tile .tile-icon, .tile .tile-play, .carousel-arrow, .window-controls button";
+// Hover-only overlay buttons and decorative/window chrome that should NOT steal TV focus
+// (pressing Select on a tile opens MediaDetail with big TV actions; Back returns Home on TV).
+const TV_SKIP_SELECTOR =
+  ".logo-btn, .tile .tile-icon, .tile .tile-play, .carousel-arrow, .window-controls button";
 
 function isElementVisible(el) {
   if (!el || !el.isConnected) return false;
@@ -136,6 +137,10 @@ function pickPreferredInitialElement(scope, candidates) {
     if (input) return input;
   }
 
+  // Prefer non-titlebar content over the fixed top header bar
+  const contentCandidates = candidates.filter((el) => !el.closest(".titlebar"));
+  const pool = contentCandidates.length > 0 ? contentCandidates : candidates;
+
   // Prefer primary CTA buttons or media tiles inside detail / modals / player / dashboard
   const preferredSelectors = [
     ".alert-primary",
@@ -145,10 +150,10 @@ function pickPreferredInitialElement(scope, candidates) {
     ".tile",
   ];
   for (const sel of preferredSelectors) {
-    const match = candidates.find((el) => el.matches(sel));
+    const match = pool.find((el) => el.matches(sel));
     if (match) return match;
   }
-  return candidates[0];
+  return pool[0];
 }
 
 function focusElement(el, opts = {}) {
@@ -193,34 +198,13 @@ function tryCarouselSibling(current, dir) {
   return null;
 }
 
-function findNextFocusable(current, dir, candidates) {
-  // 1. Inside a horizontal movie/show carousel, Left/Right always steps strictly along the row.
-  const siblingTile = tryCarouselSibling(current, dir);
-  if (siblingTile) return siblingTile;
-
-  const curRect = current.getBoundingClientRect();
-  const curCx = curRect.left + curRect.width / 2;
-  const curCy = curRect.top + curRect.height / 2;
-  const vw = window.innerWidth || 1280;
-  const currentInTitlebar = Boolean(current.closest(".titlebar"));
-
+function scoreCandidates(current, dir, pool, curRect, curCx, curCy, vw) {
   let best = null;
   let bestScore = Infinity;
 
-  for (const cand of candidates) {
+  for (const cand of pool) {
     if (cand === current) continue;
     if (current.contains(cand) || cand.contains(current)) continue;
-
-    // Never let ArrowDown get intercepted by the fixed top .titlebar / .search-input
-    // (either jumping sideways within the titlebar or catching the sticky bar during scroll).
-    const candInTitlebar = Boolean(cand.closest(".titlebar"));
-    if (dir === "ArrowDown" && candInTitlebar && !cand.closest(".search-wrapper.expanded")) {
-      continue;
-    }
-    // When moving horizontally inside the titlebar, stay inside the titlebar.
-    if (currentInTitlebar && (dir === "ArrowLeft" || dir === "ArrowRight") && !candInTitlebar) {
-      continue;
-    }
 
     const r = cand.getBoundingClientRect();
     const cx = r.left + r.width / 2;
@@ -272,6 +256,48 @@ function findNextFocusable(current, dir, candidates) {
   }
 
   return best;
+}
+
+function findNextFocusable(current, dir, candidates) {
+  // 1. Inside a horizontal movie/show carousel, Left/Right always steps strictly along the row.
+  const siblingTile = tryCarouselSibling(current, dir);
+  if (siblingTile) return siblingTile;
+
+  const curRect = current.getBoundingClientRect();
+  const curCx = curRect.left + curRect.width / 2;
+  const curCy = curRect.top + curRect.height / 2;
+  const vw = window.innerWidth || 1280;
+  const currentInTitlebar = Boolean(current.closest(".titlebar"));
+  const inExpandedSearch = Boolean(current.closest(".search-wrapper.expanded"));
+
+  // Inside expanded search dropdown, allow normal navigation across all candidates in scope.
+  if (inExpandedSearch) {
+    return scoreCandidates(current, dir, candidates, curRect, curCx, curCy, vw);
+  }
+
+  const titlebarPool = candidates.filter((el) => Boolean(el.closest(".titlebar")));
+  const contentPool = candidates.filter((el) => !el.closest(".titlebar"));
+
+  if (currentInTitlebar) {
+    if (dir === "ArrowLeft" || dir === "ArrowRight") {
+      return scoreCandidates(current, dir, titlebarPool, curRect, curCx, curCy, vw);
+    }
+    if (dir === "ArrowDown") {
+      return scoreCandidates(current, dir, contentPool, curRect, curCx, curCy, vw);
+    }
+    return null;
+  }
+
+  // From page content: never let the fixed top .titlebar hijack Down, Left, or Right.
+  if (dir === "ArrowDown" || dir === "ArrowLeft" || dir === "ArrowRight") {
+    return scoreCandidates(current, dir, contentPool, curRect, curCx, curCy, vw);
+  }
+
+  // On ArrowUp from page content: always move to page content above first;
+  // only jump up into the top .titlebar (Search / Settings) once at the very top row.
+  const aboveInContent = scoreCandidates(current, dir, contentPool, curRect, curCx, curCy, vw);
+  if (aboveInContent) return aboveInContent;
+  return scoreCandidates(current, dir, titlebarPool, curRect, curCx, curCy, vw);
 }
 
 let pendingTextInputEl = null;

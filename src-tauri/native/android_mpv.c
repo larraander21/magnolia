@@ -20,6 +20,10 @@ extern int mpv_set_property(void *ctx, const char *name, int format, void *data)
 extern int mpv_set_property_string(void *ctx, const char *name, const char *data);
 extern int av_jni_set_java_vm(void *vm, void *log_ctx);
 
+#define VIDEO_MODE_GPU 0
+#define VIDEO_MODE_DIRECT 1
+#define VIDEO_MODE_SOFTWARE 2
+
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static JavaVM *g_jvm = NULL;
 static jclass g_bridge_cls = NULL;
@@ -28,7 +32,7 @@ static jobject g_surface_ref = NULL;
 static int g_surface_w = 0;
 static int g_surface_h = 0;
 static int g_is_tv = 0;
-static int g_prefer_sw_decode = 0;
+static int g_video_mode = VIDEO_MODE_GPU;
 
 static bool attach_jni_env(JNIEnv **out_env, bool *did_attach) {
     *out_env = NULL;
@@ -81,26 +85,46 @@ static void bind_surface_to_mpv_locked(void) {
         snprintf(size_buf, sizeof(size_buf), "%dx%d", g_surface_w, g_surface_h);
         size_rc = mpv_set_property_string(g_mpv_ctx, "android-surface-size", size_buf);
     }
-    mpv_set_property_string(g_mpv_ctx, "gpu-api", "opengl");
-    mpv_set_property_string(g_mpv_ctx, "gpu-context", "android");
-    mpv_set_property_string(g_mpv_ctx, "opengl-es", "yes");
-    mpv_set_property_string(g_mpv_ctx, "fbo-format", "rgba8");
-    mpv_set_property_string(g_mpv_ctx, "opengl-pbo", "no");
-    mpv_set_property_string(g_mpv_ctx, "dither-depth", "no");
-    mpv_set_property_string(g_mpv_ctx, "hwdec", g_prefer_sw_decode ? "no" : "mediacodec-copy");
-    int vo_rc = mpv_set_property_string(g_mpv_ctx, "vo", "gpu");
-    if (vo_rc < 0) {
-        LOGW("mpv_set_property_string(vo=gpu) returned %d, falling back to option", vo_rc);
-        vo_rc = mpv_set_option_string(g_mpv_ctx, "vo", "gpu");
+
+    int vo_rc = 0;
+    if (g_video_mode == VIDEO_MODE_DIRECT) {
+        mpv_set_property_string(g_mpv_ctx, "hwdec", "mediacodec");
+        vo_rc = mpv_set_property_string(g_mpv_ctx, "vo", "mediacodec_embed");
+        if (vo_rc < 0) {
+            LOGW("mpv_set_property_string(vo=mediacodec_embed) returned %d, falling back to option", vo_rc);
+            vo_rc = mpv_set_option_string(g_mpv_ctx, "vo", "mediacodec_embed");
+        }
+    } else {
+        mpv_set_property_string(g_mpv_ctx, "gpu-api", "opengl");
+        mpv_set_property_string(g_mpv_ctx, "gpu-context", "android");
+        mpv_set_property_string(g_mpv_ctx, "opengl-es", "yes");
+        mpv_set_property_string(
+            g_mpv_ctx,
+            "gpu-dumb-mode",
+            g_video_mode == VIDEO_MODE_SOFTWARE ? "yes" : "no"
+        );
+        mpv_set_property_string(g_mpv_ctx, "fbo-format", "rgba8");
+        mpv_set_property_string(g_mpv_ctx, "opengl-pbo", "no");
+        mpv_set_property_string(g_mpv_ctx, "dither-depth", "no");
+        mpv_set_property_string(
+            g_mpv_ctx,
+            "hwdec",
+            g_video_mode == VIDEO_MODE_SOFTWARE ? "no" : "mediacodec-copy"
+        );
+        vo_rc = mpv_set_property_string(g_mpv_ctx, "vo", "gpu");
+        if (vo_rc < 0) {
+            LOGW("mpv_set_property_string(vo=gpu) returned %d, falling back to option", vo_rc);
+            vo_rc = mpv_set_option_string(g_mpv_ctx, "vo", "gpu");
+        }
     }
     LOGI(
-        "Bound Android Surface (%dx%d) to mpv (wid_rc=%d, size_rc=%d, vo_rc=%d, sw_dec=%d)",
+        "Bound Android Surface (%dx%d) to mpv (wid_rc=%d, size_rc=%d, vo_rc=%d, mode=%d)",
         g_surface_w,
         g_surface_h,
         wid_rc,
         size_rc,
         vo_rc,
-        g_prefer_sw_decode
+        g_video_mode
     );
 }
 
@@ -110,7 +134,7 @@ void magnolia_android_jni_init_bridge(
     JNIEnv *env,
     jclass cls,
     jboolean is_tv,
-    jboolean prefer_sw_decode
+    jboolean prefer_direct_video
 ) {
     JavaVM *vm = NULL;
     if ((*env)->GetJavaVM(env, &vm) != JNI_OK || !vm) {
@@ -127,15 +151,15 @@ void magnolia_android_jni_init_bridge(
     }
     g_bridge_cls = global_cls;
     g_is_tv = is_tv ? 1 : 0;
-    g_prefer_sw_decode = prefer_sw_decode ? 1 : 0;
+    g_video_mode = prefer_direct_video ? VIDEO_MODE_DIRECT : VIDEO_MODE_GPU;
     pthread_mutex_unlock(&g_lock);
 
     // Provide JavaVM to FFmpeg/libmpv so MediaCodec hardware decoding and vo_gpu work.
     int av_rc = av_jni_set_java_vm(vm, NULL);
     LOGI(
-        "nativeInitBridge complete (is_tv=%d, sw_dec=%d, av_jni_set_java_vm=%d)",
+        "nativeInitBridge complete (is_tv=%d, video_mode=%d, av_jni_set_java_vm=%d)",
         g_is_tv,
-        g_prefer_sw_decode,
+        g_video_mode,
         av_rc
     );
 }
@@ -243,8 +267,8 @@ int magnolia_android_is_tv(void) {
     return g_is_tv;
 }
 
-int magnolia_android_prefer_sw_decode(void) {
-    return g_prefer_sw_decode;
+int magnolia_android_get_video_mode(void) {
+    return g_video_mode;
 }
 
 static void call_static_void_bool(const char *method_name, int val) {
@@ -256,6 +280,20 @@ static void call_static_void_bool(const char *method_name, int val) {
     jmethodID mid = (*env)->GetStaticMethodID(env, g_bridge_cls, method_name, "(Z)V");
     if (mid) {
         (*env)->CallStaticVoidMethod(env, g_bridge_cls, mid, val ? JNI_TRUE : JNI_FALSE);
+    }
+    clear_jni_exception(env);
+    detach_jni_env(did_attach);
+}
+
+static void call_static_void_int2(const char *method_name, int a, int b) {
+    JNIEnv *env = NULL;
+    bool did_attach = false;
+    if (!attach_jni_env(&env, &did_attach) || !g_bridge_cls) {
+        return;
+    }
+    jmethodID mid = (*env)->GetStaticMethodID(env, g_bridge_cls, method_name, "(II)V");
+    if (mid) {
+        (*env)->CallStaticVoidMethod(env, g_bridge_cls, mid, (jint)a, (jint)b);
     }
     clear_jni_exception(env);
     detach_jni_env(did_attach);
@@ -295,6 +333,52 @@ static void call_static_void_string(const char *method_name, const char *arg) {
     }
     clear_jni_exception(env);
     detach_jni_env(did_attach);
+}
+
+void magnolia_android_set_video_mode(int mode) {
+    if (mode < VIDEO_MODE_GPU || mode > VIDEO_MODE_SOFTWARE) {
+        mode = VIDEO_MODE_GPU;
+    }
+    pthread_mutex_lock(&g_lock);
+    g_video_mode = mode;
+    if (g_mpv_ctx && g_surface_ref) {
+        bind_surface_to_mpv_locked();
+    }
+    pthread_mutex_unlock(&g_lock);
+    call_static_void_bool("setDirectVideoMode", mode == VIDEO_MODE_DIRECT ? 1 : 0);
+}
+
+void magnolia_android_set_video_size(int width, int height) {
+    call_static_void_int2("setVideoSize", width, height);
+}
+
+char *magnolia_android_get_device_info(void) {
+    JNIEnv *env = NULL;
+    bool did_attach = false;
+    if (!attach_jni_env(&env, &did_attach) || !g_bridge_cls) {
+        return NULL;
+    }
+    char *result = NULL;
+    jmethodID mid =
+        (*env)->GetStaticMethodID(env, g_bridge_cls, "getDeviceInfo", "()Ljava/lang/String;");
+    if (mid) {
+        jstring jres = (jstring)(*env)->CallStaticObjectMethod(env, g_bridge_cls, mid);
+        clear_jni_exception(env);
+        if (jres) {
+            const char *utf = (*env)->GetStringUTFChars(env, jres, NULL);
+            if (utf && utf[0] != '\0') {
+                result = strdup(utf);
+            }
+            if (utf) {
+                (*env)->ReleaseStringUTFChars(env, jres, utf);
+            }
+            (*env)->DeleteLocalRef(env, jres);
+        }
+    } else {
+        clear_jni_exception(env);
+    }
+    detach_jni_env(did_attach);
+    return result;
 }
 
 void magnolia_android_set_keep_screen_on(int enabled) {

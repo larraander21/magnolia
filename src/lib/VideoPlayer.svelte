@@ -552,7 +552,7 @@ let currentSkipSection = null;
   }
 
   // the decoder can change per file, so refresh while the panel is visible
-  $: if (isLinux && showStatsSubmenu && !rendererInterval) {
+  $: if ((isLinux || isAndroid) && showStatsSubmenu && !rendererInterval) {
     refreshRendererInfo();
     rendererInterval = setInterval(refreshRendererInfo, 2000);
   } else if (!showStatsSubmenu && rendererInterval) {
@@ -2329,9 +2329,9 @@ let currentSkipSection = null;
     zoomSubmenuY = buttonRect.top - 8;
     setTimeout(() => {
       if (!zoomSubmenuElement) return;
-      const maxY = window.innerHeight - zoomSubmenuElement.offsetHeight - 20;
-      zoomSubmenuX = buttonRect.left - zoomSubmenuElement.offsetWidth - 16;
-      zoomSubmenuY = Math.max(20, Math.min(buttonRect.top, maxY)) - 8;
+      const maxY = Math.max(16, window.innerHeight - zoomSubmenuElement.offsetHeight - 20);
+      zoomSubmenuX = Math.max(16, buttonRect.left - zoomSubmenuElement.offsetWidth - 16);
+      zoomSubmenuY = Math.max(16, Math.min(buttonRect.top - 8, maxY));
     }, 0);
   }
 
@@ -2346,13 +2346,13 @@ let currentSkipSection = null;
 
     const buttonRect = event.currentTarget.getBoundingClientRect();
     statsSubmenuX = buttonRect.left - 396;
-    statsSubmenuY = buttonRect.top - 8;
+    statsSubmenuY = Math.max(16, buttonRect.top - 8);
     // place it beside the menu once its real size is known
     setTimeout(() => {
       if (!statsSubmenuElement) return;
-      const maxY = window.innerHeight - statsSubmenuElement.offsetHeight - 20;
-      statsSubmenuX = buttonRect.left - statsSubmenuElement.offsetWidth - 16;
-      statsSubmenuY = Math.max(20, Math.min(buttonRect.top, maxY)) - 8;
+      const maxY = Math.max(16, window.innerHeight - statsSubmenuElement.offsetHeight - 20);
+      statsSubmenuX = Math.max(16, buttonRect.left - statsSubmenuElement.offsetWidth - 16);
+      statsSubmenuY = Math.max(16, Math.min(buttonRect.top - 8, maxY));
     }, 0);
   }
 
@@ -2369,8 +2369,8 @@ let currentSkipSection = null;
       const buttonRect = button.getBoundingClientRect();
       
       // Store button position for initial render
-      audioSubmenuX = buttonRect.left - 316;
-      audioSubmenuY = buttonRect.top - 8;
+      audioSubmenuX = Math.max(16, buttonRect.left - 316);
+      audioSubmenuY = Math.max(16, buttonRect.top - 8);
       
       // Wait for submenu to render, then position it accurately
       setTimeout(() => {
@@ -2379,12 +2379,12 @@ let currentSkipSection = null;
           const submenuHeight = audioSubmenuElement.offsetHeight;
           
           // Position submenu to the left of the button with gap
-          audioSubmenuX = buttonRect.left - submenuWidth - 16;
+          audioSubmenuX = Math.max(16, buttonRect.left - submenuWidth - 16);
           
           // Align with button top, constrained to viewport
-          const minY = 20;
-          const maxY = window.innerHeight - submenuHeight - 20;
-          audioSubmenuY = Math.max(minY, Math.min(buttonRect.top, maxY)) - 8;
+          const minY = 16;
+          const maxY = Math.max(minY, window.innerHeight - submenuHeight - 20);
+          audioSubmenuY = Math.max(minY, Math.min(buttonRect.top - 8, maxY));
           
           console.log('Audio submenu position:', { x: audioSubmenuX, y: audioSubmenuY, submenuWidth, buttonLeft: buttonRect.left });
         }
@@ -2406,8 +2406,8 @@ let currentSkipSection = null;
       const buttonRect = button.getBoundingClientRect();
       
       // Store button position for initial render
-      subtitleSubmenuX = buttonRect.left - 316;
-      subtitleSubmenuY = buttonRect.top - 8;
+      subtitleSubmenuX = Math.max(16, buttonRect.left - 316);
+      subtitleSubmenuY = Math.max(16, buttonRect.top - 8);
       
       // Wait for submenu to render, then position it accurately
       setTimeout(() => {
@@ -2416,12 +2416,12 @@ let currentSkipSection = null;
           const submenuHeight = subtitleSubmenuElement.offsetHeight;
           
           // Position submenu to the left of the button with gap
-          subtitleSubmenuX = buttonRect.left - submenuWidth - 16;
+          subtitleSubmenuX = Math.max(16, buttonRect.left - submenuWidth - 16);
           
           // Align with button top, constrained to viewport
-          const minY = 20;
-          const maxY = window.innerHeight - submenuHeight - 20;
-          subtitleSubmenuY = Math.max(minY, Math.min(buttonRect.top, maxY)) - 8;
+          const minY = 16;
+          const maxY = Math.max(minY, window.innerHeight - submenuHeight - 20);
+          subtitleSubmenuY = Math.max(minY, Math.min(buttonRect.top - 8, maxY));
           
           console.log('Subtitle submenu position:', { x: subtitleSubmenuX, y: subtitleSubmenuY, submenuWidth, buttonLeft: buttonRect.left });
         }
@@ -2499,19 +2499,24 @@ let currentSkipSection = null;
     }
   }
 
-  let androidSoftwareDecode =
-    typeof localStorage !== "undefined" &&
-    localStorage.getItem("androidSoftwareDecode") === "true";
+  const ANDROID_VIDEO_MODES = ["gpu", "direct", "software"];
+  const ANDROID_VIDEO_MODE_LABELS = {
+    gpu: "GPU",
+    direct: "Direct HW",
+    software: "Safe SW",
+  };
+  let androidVideoMode = "gpu";
+  let androidSubText = "";
 
-  async function toggleAndroidSoftwareDecode() {
-    androidSoftwareDecode = !androidSoftwareDecode;
+  async function cycleAndroidVideoMode() {
+    const idx = ANDROID_VIDEO_MODES.indexOf(androidVideoMode);
+    const next = ANDROID_VIDEO_MODES[(idx + 1) % ANDROID_VIDEO_MODES.length];
+    androidVideoMode = next;
     try {
-      localStorage.setItem("androidSoftwareDecode", String(androidSoftwareDecode));
+      localStorage.setItem("androidVideoMode", next);
     } catch {}
-    await invoke("mpv_set_option_string", {
-      name: "hwdec",
-      value: androidSoftwareDecode ? "no" : "mediacodec-copy",
-    }).catch(() => {});
+    await invoke("set_android_video_mode", { mode: next }).catch(() => {});
+    refreshRendererInfo();
   }
 
   async function toggleForceStereo() {
@@ -3130,6 +3135,18 @@ let currentSkipSection = null;
       window.addEventListener("magnolia-android-back", handleAndroidBack);
       window.addEventListener("magnolia-media-key", handleAndroidMediaKey);
       window.addEventListener("magnolia-tv-activity", scheduleControlsHide);
+      try {
+        const savedMode = localStorage.getItem("androidVideoMode");
+        if (savedMode && ANDROID_VIDEO_MODES.includes(savedMode)) {
+          androidVideoMode = savedMode;
+          await invoke("set_android_video_mode", { mode: savedMode }).catch(() => {});
+        } else {
+          const nativeMode = await invoke("get_android_video_mode").catch(() => "gpu");
+          if (ANDROID_VIDEO_MODES.includes(nativeMode)) {
+            androidVideoMode = nativeMode;
+          }
+        }
+      } catch {}
     }
     window.addEventListener("mousemove", handleDrag);
     window.addEventListener("mouseup", stopDrag);
@@ -3159,6 +3176,12 @@ let currentSkipSection = null;
     mpvUnlisteners.push(await listen("mpv-progress-update", (event) => {
       handleMpvProgress(event.payload);
     }));
+
+    if (isAndroid) {
+      mpvUnlisteners.push(await listen("mpv-sub-text", (event) => {
+        androidSubText = typeof event.payload === "string" ? event.payload : "";
+      }));
+    }
 
     // the video's pixel size, sent when a file's dimensions are known
     mpvUnlisteners.push(await listen("resize_window", (event) => {
@@ -3341,6 +3364,15 @@ let currentSkipSection = null;
     class="mpv-container"
     on:click={handleVideoSurfaceClick}
   ></div>
+
+  {#if isAndroid && androidVideoMode === "direct" && androidSubText}
+    <div
+      class="android-direct-subtitles"
+      style="color: {subtitleSettings?.color || '#ffffff'}; font-size: {Math.max(15, Math.min(40, Math.round((subtitleSettings?.fontSize || 42) * 0.5)))}px;"
+    >
+      <span class="android-direct-subtitles-text">{androidSubText}</span>
+    </div>
+  {/if}
 
   {#if isMobile && !loading}
     <div
@@ -3722,12 +3754,14 @@ let currentSkipSection = null;
             {#if isAndroid}
               <button
                 class="player-track-option menu-item"
-                on:click|stopPropagation={toggleAndroidSoftwareDecode}
+                on:click|stopPropagation={cycleAndroidVideoMode}
               >
                 <span class="player-track-info">
-                  <i class="ri-cpu-line"></i> Software decoding
+                  <i class="ri-cpu-line"></i> Video engine
                 </span>
-                <span class="menu-toggle-indicator" class:on={androidSoftwareDecode}></span>
+                <span class="menu-speed-value">
+                  {ANDROID_VIDEO_MODE_LABELS[androidVideoMode] ?? "GPU"}
+                </span>
               </button>
             {/if}
 
@@ -3988,7 +4022,7 @@ let currentSkipSection = null;
               compact={pipMode || isMobile}
               samples={statSamples}
               stats={streamStats}
-              renderer={isLinux ? rendererInfo : null}
+              renderer={isLinux || isAndroid ? rendererInfo : null}
               torrent={streamIsTorrent}
               {bufferAhead}
               span={STATS_HISTORY}

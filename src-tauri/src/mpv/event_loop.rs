@@ -374,6 +374,36 @@ fn emit_end_file_and_progress(
     );
 }
 
+#[cfg(target_os = "android")]
+static ANDROID_MPV_LOGS: std::sync::OnceLock<std::sync::Mutex<Vec<String>>> =
+    std::sync::OnceLock::new();
+
+#[cfg(target_os = "android")]
+fn record_android_mpv_log(entry: String) {
+    let lock = ANDROID_MPV_LOGS.get_or_init(|| std::sync::Mutex::new(Vec::new()));
+    if let Ok(mut logs) = lock.lock() {
+        if logs.last().map(|s| s.as_str()) == Some(entry.as_str()) {
+            return;
+        }
+        logs.push(entry);
+        if logs.len() > 3 {
+            let excess = logs.len() - 3;
+            logs.drain(0..excess);
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn last_android_mpv_diagnostics() -> Option<String> {
+    let lock = ANDROID_MPV_LOGS.get()?;
+    let logs = lock.lock().ok()?;
+    if logs.is_empty() {
+        None
+    } else {
+        Some(logs.join(" | "))
+    }
+}
+
 fn emit_resize_if_changed(
     app_handle: &AppHandle,
     width: i64,
@@ -382,6 +412,10 @@ fn emit_resize_if_changed(
     last_emit_height: &mut i64,
 ) {
     if width > 0 && height > 0 && (width != *last_emit_width || height != *last_emit_height) {
+        #[cfg(target_os = "android")]
+        unsafe {
+            super::ffi::magnolia_android_set_video_size(width as i32, height as i32);
+        }
         if emit_event(app_handle, "resize_window", (width, height)) {
             *last_emit_width = width;
             *last_emit_height = height;
@@ -473,6 +507,8 @@ pub(super) fn mpv_event_loop(
     const HWDEC_CURRENT_ID: u64 = 13;
     const CHAPTER_LIST_ID: u64 = 14;
     const SEEKING_ID: u64 = 15;
+    #[cfg(target_os = "android")]
+    const SUB_TEXT_ID: u64 = 16;
 
     let mut last_time_pos: f64 = 0.0;
     let mut last_duration: f64 = 0.0;
@@ -490,6 +526,8 @@ pub(super) fn mpv_event_loop(
     let mut last_emit_height: i64 = 0;
     let mut last_media_title: Option<String> = None;
     let mut last_hwdec_current: Option<String> = None;
+    #[cfg(target_os = "android")]
+    let mut last_sub_text: String = String::new();
     let mut end_file_emitted_for_current_item: bool = false;
     let mut ignore_next_cache_update_after_seek: bool = false;
     let mut freeze_buffered_pos_until_cache_refresh: bool = false;
@@ -502,6 +540,8 @@ pub(super) fn mpv_event_loop(
     let media_title_name = CString::new("media-title").expect("Property name contains null byte");
     let hwdec_current_name =
         CString::new("hwdec-current").expect("Property name contains null byte");
+    #[cfg(target_os = "android")]
+    let sub_text_name = CString::new("sub-text").expect("Property name contains null byte");
 
     unsafe {
         observe_property(
@@ -584,6 +624,13 @@ pub(super) fn mpv_event_loop(
             "chapter-list",
             mpv_format::MPV_FORMAT_NODE,
         );
+        #[cfg(target_os = "android")]
+        observe_property(
+            event_client,
+            SUB_TEXT_ID,
+            "sub-text",
+            mpv_format::MPV_FORMAT_STRING,
+        );
 
         // mpv's own warnings and errors (vo/decoder failures etc.) are otherwise invisible
         let min_log_level = CString::new("warn").expect("Log level contains null byte");
@@ -614,6 +661,11 @@ pub(super) fn mpv_event_loop(
                     last_download_speed_bps = 0.0;
                     if last_hwdec_current.take().is_some() {
                         emit_event(&app_handle, "mpv-hwdec-current", "");
+                    }
+                    #[cfg(target_os = "android")]
+                    if !last_sub_text.is_empty() {
+                        last_sub_text.clear();
+                        emit_event(&app_handle, "mpv-sub-text", "");
                     }
                 }
                 mpv_event_id::MPV_EVENT_FILE_LOADED => {
@@ -1021,6 +1073,34 @@ pub(super) fn mpv_event_loop(
                                     emit_event(&app_handle, "mpv-chapters-update", json_chapters);
                                 }
                             }
+                            #[cfg(target_os = "android")]
+                            SUB_TEXT_ID => {
+                                should_emit_progress = false;
+                                if (*prop_event).format == mpv_format::MPV_FORMAT_NONE {
+                                    if !last_sub_text.is_empty() {
+                                        last_sub_text.clear();
+                                        emit_event(&app_handle, "mpv-sub-text", "");
+                                    }
+                                } else {
+                                    let sub_ptr = mpv_get_property_string(
+                                        event_client,
+                                        sub_text_name.as_ptr(),
+                                    );
+                                    let sub_text = if !sub_ptr.is_null() {
+                                        let s = CStr::from_ptr(sub_ptr)
+                                            .to_string_lossy()
+                                            .into_owned();
+                                        mpv_free(sub_ptr as *mut c_void);
+                                        s
+                                    } else {
+                                        String::new()
+                                    };
+                                    if sub_text != last_sub_text {
+                                        last_sub_text = sub_text.clone();
+                                        emit_event(&app_handle, "mpv-sub-text", sub_text);
+                                    }
+                                }
+                            }
                             _ => {}
                         }
 
@@ -1044,6 +1124,11 @@ pub(super) fn mpv_event_loop(
                     last_is_buffering = false;
                     last_is_seeking = false;
                     last_download_speed_bps = 0.0;
+                    #[cfg(target_os = "android")]
+                    if !last_sub_text.is_empty() {
+                        last_sub_text.clear();
+                        emit_event(&app_handle, "mpv-sub-text", "");
+                    }
                     let reason = if !(*event).data.is_null() {
                         let end_file = &*((*event).data as *const MpvEventEndFile);
                         end_file.reason
@@ -1085,6 +1170,10 @@ pub(super) fn mpv_event_loop(
                             error!("[mpv/{}] {}", prefix, text);
                         } else {
                             warn!("[mpv/{}] {}", prefix, text);
+                        }
+                        #[cfg(target_os = "android")]
+                        if !text.is_empty() && ((*msg).log_level <= 20 || prefix.starts_with("vo") || prefix.starts_with("vd") || prefix.starts_with("ffmpeg")) {
+                            record_android_mpv_log(format!("[{}] {}", prefix, text));
                         }
                     }
                 }
