@@ -77,6 +77,8 @@ jobs:
           }
           gradle.beforeSettings { settings ->
               rewriteRepos(settings.pluginManagement.repositories)
+              settings.pluginManagement.repositories.gradlePluginPortal()
+              settings.pluginManagement.repositories.google()
           }
           allprojects {
               buildscript {
