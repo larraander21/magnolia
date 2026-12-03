@@ -60,6 +60,17 @@ html.tv .carousel-arrow {
   display: none !important;
 }
 
+/* Keep SearchBar compact and never let :focus-within pop out dropdown unless .expanded */
+html.tv .titlebar .search-wrapper:not(.expanded) {
+  max-width: 240px;
+  flex: 0 1 240px;
+}
+
+html.tv .search-wrapper:not(.expanded) .search-results {
+  display: none !important;
+  pointer-events: none !important;
+}
+
 /* Subtle TV overscan safety margins (does not affect full-bleed video) */
 html.tv .titlebar {
   padding-left: var(--tv-overscan-x);
@@ -84,7 +95,10 @@ html.tv .video-player .controls {
   padding: 20px var(--tv-overscan-x) max(22px, var(--tv-overscan-y)) var(--tv-overscan-x);
 }
 
-html.tv .video-player .control-buttons button {
+/* Only size the bottom toolbar icon buttons — NEVER buttons inside .player-track-dropdown menus */
+html.tv .video-player .control-buttons > button,
+html.tv .video-player .control-buttons > .player-track-menu-container > .control-btn,
+html.tv .video-player .control-buttons .volume-btn {
   width: 44px;
   height: 44px;
 }
@@ -92,6 +106,18 @@ html.tv .video-player .control-buttons button {
 html.tv .video-player .play-btn {
   width: 48px;
   height: 48px;
+}
+
+html.tv .video-player .player-menu,
+html.tv .video-player .submenu {
+  min-width: 310px;
+}
+
+html.tv .video-player .player-track-dropdown button.player-track-option,
+html.tv .video-player .submenu button.player-track-option {
+  width: 100%;
+  height: auto;
+  min-height: 44px;
 }
 
 /* Hide desktop window handles on TV */

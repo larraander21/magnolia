@@ -28,6 +28,7 @@ static jobject g_surface_ref = NULL;
 static int g_surface_w = 0;
 static int g_surface_h = 0;
 static int g_is_tv = 0;
+static int g_prefer_sw_decode = 0;
 
 static bool attach_jni_env(JNIEnv **out_env, bool *did_attach) {
     *out_env = NULL;
@@ -83,25 +84,34 @@ static void bind_surface_to_mpv_locked(void) {
     mpv_set_property_string(g_mpv_ctx, "gpu-api", "opengl");
     mpv_set_property_string(g_mpv_ctx, "gpu-context", "android");
     mpv_set_property_string(g_mpv_ctx, "opengl-es", "yes");
-    mpv_set_property_string(g_mpv_ctx, "hwdec", "mediacodec-copy");
+    mpv_set_property_string(g_mpv_ctx, "fbo-format", "rgba8");
+    mpv_set_property_string(g_mpv_ctx, "opengl-pbo", "no");
+    mpv_set_property_string(g_mpv_ctx, "dither-depth", "no");
+    mpv_set_property_string(g_mpv_ctx, "hwdec", g_prefer_sw_decode ? "no" : "mediacodec-copy");
     int vo_rc = mpv_set_property_string(g_mpv_ctx, "vo", "gpu");
     if (vo_rc < 0) {
         LOGW("mpv_set_property_string(vo=gpu) returned %d, falling back to option", vo_rc);
         vo_rc = mpv_set_option_string(g_mpv_ctx, "vo", "gpu");
     }
     LOGI(
-        "Bound Android Surface (%dx%d) to mpv (wid_rc=%d, size_rc=%d, vo_rc=%d)",
+        "Bound Android Surface (%dx%d) to mpv (wid_rc=%d, size_rc=%d, vo_rc=%d, sw_dec=%d)",
         g_surface_w,
         g_surface_h,
         wid_rc,
         size_rc,
-        vo_rc
+        vo_rc,
+        g_prefer_sw_decode
     );
 }
 
 // ── JNI callbacks invoked by Rust #[no_mangle] wrappers for MagnoliaBridge ───
 
-void magnolia_android_jni_init_bridge(JNIEnv *env, jclass cls, jboolean is_tv) {
+void magnolia_android_jni_init_bridge(
+    JNIEnv *env,
+    jclass cls,
+    jboolean is_tv,
+    jboolean prefer_sw_decode
+) {
     JavaVM *vm = NULL;
     if ((*env)->GetJavaVM(env, &vm) != JNI_OK || !vm) {
         LOGE("Failed to acquire JavaVM");
@@ -117,11 +127,17 @@ void magnolia_android_jni_init_bridge(JNIEnv *env, jclass cls, jboolean is_tv) {
     }
     g_bridge_cls = global_cls;
     g_is_tv = is_tv ? 1 : 0;
+    g_prefer_sw_decode = prefer_sw_decode ? 1 : 0;
     pthread_mutex_unlock(&g_lock);
 
     // Provide JavaVM to FFmpeg/libmpv so MediaCodec hardware decoding and vo_gpu work.
     int av_rc = av_jni_set_java_vm(vm, NULL);
-    LOGI("nativeInitBridge complete (is_tv=%d, av_jni_set_java_vm=%d)", g_is_tv, av_rc);
+    LOGI(
+        "nativeInitBridge complete (is_tv=%d, sw_dec=%d, av_jni_set_java_vm=%d)",
+        g_is_tv,
+        g_prefer_sw_decode,
+        av_rc
+    );
 }
 
 void magnolia_android_jni_attach_surface(
@@ -225,6 +241,10 @@ void magnolia_android_mpv_detach(void) {
 
 int magnolia_android_is_tv(void) {
     return g_is_tv;
+}
+
+int magnolia_android_prefer_sw_decode(void) {
+    return g_prefer_sw_decode;
 }
 
 static void call_static_void_bool(const char *method_name, int val) {

@@ -160,7 +160,8 @@ class MainActivity : TauriActivity() {
         // Load libmpv and the Rust library and initialize JNI + TLS verifier BEFORE
         // TauriActivity/WryActivity launches Rust setup() and any HTTPS calls.
         isTvDevice = detectAndroidTv()
-        MagnoliaBridge.initNative(this, applicationContext, isTvDevice)
+        val preferSwDecode = detectPreferSoftwareDecode()
+        MagnoliaBridge.initNative(this, applicationContext, isTvDevice, preferSwDecode)
 
         folderPickerLauncher = registerForActivityResult(
             ActivityResultContracts.OpenDocumentTree()
@@ -375,5 +376,18 @@ class MainActivity : TauriActivity() {
             return true
         }
         return false
+    }
+
+    private fun detectPreferSoftwareDecode(): Boolean {
+        val hw = "${Build.HARDWARE} ${Build.BOARD} ${Build.DEVICE} ${Build.MODEL}".lowercase()
+        // Unisoc / Spreadtrum MediaCodec (e.g. Moto G20 XT2128 / ums512 / sp9863 / sc9863)
+        // commonly outputs vendor YUV formats that fail mediacodec-copy (black screen + audio).
+        return hw.contains("ums") ||
+            hw.contains("sprd") ||
+            hw.contains("unisoc") ||
+            hw.contains("sp98") ||
+            hw.contains("sc98") ||
+            hw.contains("moto g(20)") ||
+            hw.contains("moto g20")
     }
 }

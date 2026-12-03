@@ -129,12 +129,18 @@ function getFocusableCandidates(scope) {
 function pickPreferredInitialElement(scope, candidates) {
   if (!candidates.length) return null;
 
-  // Prefer primary CTA buttons inside detail / modals / player
+  if (scope?.matches?.(".search-wrapper.expanded")) {
+    const firstResult = candidates.find((el) => el.matches(".search-result-item"));
+    if (firstResult) return firstResult;
+    const input = candidates.find((el) => el.matches(".search-input"));
+    if (input) return input;
+  }
+
+  // Prefer primary CTA buttons or media tiles inside detail / modals / player / dashboard
   const preferredSelectors = [
     ".alert-primary",
     ".btn-standard.primary",
     ".play-btn",
-    ".search-input",
     ".result",
     ".tile",
   ];
@@ -196,6 +202,7 @@ function findNextFocusable(current, dir, candidates) {
   const curCx = curRect.left + curRect.width / 2;
   const curCy = curRect.top + curRect.height / 2;
   const vw = window.innerWidth || 1280;
+  const currentInTitlebar = Boolean(current.closest(".titlebar"));
 
   let best = null;
   let bestScore = Infinity;
@@ -203,6 +210,17 @@ function findNextFocusable(current, dir, candidates) {
   for (const cand of candidates) {
     if (cand === current) continue;
     if (current.contains(cand) || cand.contains(current)) continue;
+
+    // Never let ArrowDown get intercepted by the fixed top .titlebar / .search-input
+    // (either jumping sideways within the titlebar or catching the sticky bar during scroll).
+    const candInTitlebar = Boolean(cand.closest(".titlebar"));
+    if (dir === "ArrowDown" && candInTitlebar && !cand.closest(".search-wrapper.expanded")) {
+      continue;
+    }
+    // When moving horizontally inside the titlebar, stay inside the titlebar.
+    if (currentInTitlebar && (dir === "ArrowLeft" || dir === "ArrowRight") && !candInTitlebar) {
+      continue;
+    }
 
     const r = cand.getBoundingClientRect();
     const cx = r.left + r.width / 2;

@@ -44,7 +44,7 @@ object MagnoliaBridge {
     private var isImmersive: Boolean = false
 
     @JvmStatic
-    external fun nativeInitBridge(isTv: Boolean)
+    external fun nativeInitBridge(isTv: Boolean, preferSwDecode: Boolean)
 
     @JvmStatic
     external fun nativeInitTls(context: Context)
@@ -61,7 +61,12 @@ object MagnoliaBridge {
     @JvmStatic
     external fun nativeOnAppBackgrounded()
 
-    fun initNative(activity: MainActivity, context: Context, isTv: Boolean) {
+    fun initNative(
+        activity: MainActivity,
+        context: Context,
+        isTv: Boolean,
+        preferSwDecode: Boolean
+    ) {
         appContext = context.applicationContext
         activityRef = WeakReference(activity)
         isTvDevice = isTv
@@ -78,7 +83,7 @@ object MagnoliaBridge {
                 Log.e(TAG, "Failed to load libmagnolia_tauri_app_lib.so", t)
             }
             try {
-                nativeInitBridge(isTv)
+                nativeInitBridge(isTv, preferSwDecode)
             } catch (t: Throwable) {
                 Log.e(TAG, "nativeInitBridge failed", t)
             }
@@ -159,6 +164,17 @@ object MagnoliaBridge {
         isImmersive = hidden
         val activity = activityRef?.get() ?: return
         activity.runOnUiThread {
+            // On Android phones (especially Mali/Unisoc GPUs like Moto G20), running a
+            // hardware-accelerated transparent WebView over an active OpenGL TextureView
+            // causes Chromium Skia layers to corrupt into solid white boxes while playing.
+            // Software layer for the lightweight player HUD avoids all EGL contention, and
+            // hardware acceleration is restored immediately when leaving the player.
+            if (!isTvDevice) {
+                webViewRef?.get()?.setLayerType(
+                    if (hidden) android.view.View.LAYER_TYPE_SOFTWARE else android.view.View.LAYER_TYPE_HARDWARE,
+                    null
+                )
+            }
             val controller = WindowInsetsControllerCompat(activity.window, activity.window.decorView)
             if (hidden) {
                 controller.systemBarsBehavior =

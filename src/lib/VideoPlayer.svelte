@@ -2499,6 +2499,21 @@ let currentSkipSection = null;
     }
   }
 
+  let androidSoftwareDecode =
+    typeof localStorage !== "undefined" &&
+    localStorage.getItem("androidSoftwareDecode") === "true";
+
+  async function toggleAndroidSoftwareDecode() {
+    androidSoftwareDecode = !androidSoftwareDecode;
+    try {
+      localStorage.setItem("androidSoftwareDecode", String(androidSoftwareDecode));
+    } catch {}
+    await invoke("mpv_set_option_string", {
+      name: "hwdec",
+      value: androidSoftwareDecode ? "no" : "mediacodec-copy",
+    }).catch(() => {});
+  }
+
   async function toggleForceStereo() {
     forceStereoAudio = !forceStereoAudio;
     try {
@@ -3703,6 +3718,18 @@ let currentSkipSection = null;
               </span>
               <span class="menu-toggle-indicator" class:on={forceStereoAudio}></span>
             </button>
+
+            {#if isAndroid}
+              <button
+                class="player-track-option menu-item"
+                on:click|stopPropagation={toggleAndroidSoftwareDecode}
+              >
+                <span class="player-track-info">
+                  <i class="ri-cpu-line"></i> Software decoding
+                </span>
+                <span class="menu-toggle-indicator" class:on={androidSoftwareDecode}></span>
+              </button>
+            {/if}
 
             {#if scalingMode}
               <button

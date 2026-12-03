@@ -170,12 +170,16 @@ impl MpvHandle {
         #[cfg(target_os = "android")]
         {
             use tauri::Manager;
+            let prefer_sw = unsafe { super::ffi::magnolia_android_prefer_sw_decode() != 0 };
             set_str("vo", "null");
             set_str("force-window", "no");
             set_str("gpu-api", "opengl");
             set_str("gpu-context", "android");
             set_str("opengl-es", "yes");
-            set_str("hwdec", "mediacodec-copy");
+            set_str("fbo-format", "rgba8");
+            set_str("opengl-pbo", "no");
+            set_str("dither-depth", "no");
+            set_str("hwdec", if prefer_sw { "no" } else { "mediacodec-copy" });
             set_str("hwdec-codecs", "all");
             set_str("ao", "audiotrack,opensles");
             set_str("video-rotate", "no");
