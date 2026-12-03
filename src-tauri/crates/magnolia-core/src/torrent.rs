@@ -580,7 +580,7 @@ impl TorrentManager {
             librqbit::dht::PersistentDht::default_persistence_filename().ok()
         };
 
-        let storage_cache_bytes: usize = if cfg!(any(target_os = "android", target_os = "ios")) {
+        let storage_cache_bytes: u64 = if cfg!(any(target_os = "android", target_os = "ios")) {
             32 * 1024 * 1024
         } else {
             128 * 1024 * 1024
