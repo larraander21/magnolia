@@ -2,7 +2,7 @@
   import { searchMulti, getImageUrl } from './tmdb.js';
   import { onMount } from 'svelte';
   import { getRatingColor } from './utils/colorUtils.js';
-  import { isMacOS as isMac, isMobile } from './utils/platform.js';
+  import { isMacOS as isMac, isMobile, isAndroidTV } from './utils/platform.js';
 
   export let searchActive = false;
   let searchQuery = '';
@@ -130,6 +130,10 @@
   }
 
   function handleFocus() {
+    // On Fire TV / Android TV, passing D-Pad focus across the search bar must NOT
+    // pop open the search overlay and trap navigation. Only open when the user
+    // explicitly presses Select / submits text.
+    if (isAndroidTV) return;
     if (searchQuery.length === 0 && recentSearches.length > 0) {
       showRecent = true;
     } else if (searchQuery.length > 0) {
@@ -141,6 +145,12 @@
   }
 
   function handleKeyDown(e) {
+    if (isAndroidTV) {
+      if (e.key === 'Escape') {
+        clearSearch();
+      }
+      return;
+    }
     const itemCount = searchResults.length || recentSearches.length;
     
     if (e.key === 'ArrowDown') {
@@ -222,7 +232,15 @@
   }
 </script>
 
-<svelte:window on:click={handleClickOutside} />
+<svelte:window
+  on:click={handleClickOutside}
+  on:magnolia-android-back={(e) => {
+    if (searchActive) {
+      e.preventDefault();
+      clearSearch();
+    }
+  }}
+/>
 
 <div class="search-wrapper" class:expanded={searchActive} bind:this={searchWrapper}>
   <div class="search-container">

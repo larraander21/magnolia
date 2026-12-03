@@ -163,17 +163,20 @@ impl MpvHandle {
             set_str("video-rotate", "no");
         }
 
-        // Android: initialize with vo=null + force-window=no; Kotlin's SurfaceView binds
-        // its Surface via `wid` and switches vo=gpu once surfaceCreated fires (or immediately
-        // inside soia_utils_create if the Surface is already ready).
+        // Android: initialize with vo=null + force-window=no; Kotlin's TextureView binds
+        // its Surface via `wid` and switches vo=gpu once onSurfaceTextureAvailable fires.
+        // Note: vo=gpu requires hwdec=mediacodec-copy (zero-copy mediacodec only works with
+        // vo=mediacodec_embed and outputs black frames under vo=gpu).
         #[cfg(target_os = "android")]
         {
             use tauri::Manager;
             set_str("vo", "null");
             set_str("force-window", "no");
+            set_str("gpu-api", "opengl");
             set_str("gpu-context", "android");
             set_str("opengl-es", "yes");
-            set_str("hwdec", "mediacodec,mediacodec-copy");
+            set_str("hwdec", "mediacodec-copy");
+            set_str("hwdec-codecs", "all");
             set_str("ao", "audiotrack,opensles");
             set_str("video-rotate", "no");
             if let Ok(cache_dir) = app_handle.path().app_cache_dir() {

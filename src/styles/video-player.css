@@ -3342,3 +3342,31 @@ html.mobile .submenu-trigger i.ri-arrow-right-s-line {
     }
 }
 
+/* Android Chromium WebView composited over a native TextureView/Surface can render
+   backdrop-filter layers as solid white boxes during playback. Disable backdrop-filter
+   inside the player on Android and use clean dark translucent surfaces instead. */
+html.android .video-player,
+html.android .video-player *,
+html.android .video-player-overlay {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+}
+
+html.android .center-ctrl-btn {
+    background: rgba(12, 12, 16, 0.78);
+}
+
+html.android .center-ctrl-btn.play-pause-btn {
+    background: rgba(12, 12, 16, 0.86);
+}
+
+html.android .player-header .back-btn,
+html.android .player-track-dropdown,
+html.android .submenu,
+html.android .settings-submenu,
+html.android .stats-submenu,
+html.android .zoom-submenu {
+    background: rgba(14, 14, 18, 0.92);
+}
+
+

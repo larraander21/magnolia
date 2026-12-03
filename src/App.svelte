@@ -338,7 +338,7 @@
     }
     // Check if an inner modal inside MediaDetail is currently open (click its close button)
     const innerClose = document.querySelector(
-      ".torrent-selector-overlay .close-btn, .torrent-manager-overlay .close-btn, .subtitle-pack-overlay .close-btn, .file-selector-overlay .close-btn, .error-modal .close-btn"
+      ".modal-overlay .close-btn, .torrent-manager-overlay .close-btn, .spm-overlay .close-btn, .episode-modal .episode-round-btn[title='Close'], .alert-overlay .btn-standard"
     );
     if (innerClose) {
       innerClose.click();

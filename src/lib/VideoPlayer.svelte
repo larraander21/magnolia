@@ -888,9 +888,14 @@ let currentSkipSection = null;
           loadingStatus.phaseProgress = 90;
           await loadIntoPlayer(src);
           // loading = false will be set by the file_loaded mpv event listener
-        } else if (loadingPhase === "initializing") {
+        } else {
           loadingPhase = "buffering";
-          loadingStatus.status = "Buffering stream...";
+          const mb = ((loadingStatus.progress || 0) / (1024 * 1024)).toFixed(1);
+          const peers = loadingStatus.peers || 0;
+          loadingStatus.status =
+            peers > 0 || loadingStatus.progress > 0
+              ? `Buffering stream... (${peers} peers · ${mb} MB)`
+              : "Buffering stream... (connecting to peers)";
           loadingStatus.phaseProgress = 50;
         }
       } catch (error) {

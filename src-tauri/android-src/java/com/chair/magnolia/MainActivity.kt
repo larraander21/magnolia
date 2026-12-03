@@ -1,24 +1,29 @@
 package com.chair.magnolia
 
+import android.app.AlertDialog
 import android.app.UiModeManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.SurfaceTexture
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.text.InputType
 import android.view.KeyEvent
-import android.view.SurfaceHolder
-import android.view.SurfaceView
+import android.view.Surface
+import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import android.widget.EditText
 import android.widget.FrameLayout
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.ActivityResultLauncher
@@ -27,11 +32,13 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import org.json.JSONObject
 
 class MainActivity : TauriActivity() {
     override val handleBackNavigation: Boolean = false
 
-    private var mpvSurfaceView: SurfaceView? = null
+    private var mpvTextureView: TextureView? = null
+    private var mpvSurface: Surface? = null
     private var activeWebView: WebView? = null
     private var isTvDevice: Boolean = false
     private var folderPickerLauncher: ActivityResultLauncher<Uri?>? = null
@@ -44,7 +51,8 @@ class MainActivity : TauriActivity() {
                 val wv = activeWebView ?: return@runOnUiThread
                 wv.requestFocus()
                 val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-                imm?.showSoftInput(wv, InputMethodManager.SHOW_IMPLICIT)
+                @Suppress("DEPRECATION")
+                imm?.showSoftInput(wv, InputMethodManager.SHOW_FORCED)
             }
         }
 
@@ -56,24 +64,95 @@ class MainActivity : TauriActivity() {
                 imm?.hideSoftInputFromWindow(wv.windowToken, 0)
             }
         }
+
+        @JavascriptInterface
+        fun promptTextInput(title: String, initialValue: String) {
+            runOnUiThread {
+                val editText = EditText(this@MainActivity).apply {
+                    setText(initialValue)
+                    setSelection(initialValue.length)
+                    isSingleLine = true
+                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                    imeOptions = EditorInfo.IME_ACTION_SEARCH
+                    hint = title.ifBlank { "Search..." }
+                    setPadding(36, 28, 36, 28)
+                }
+
+                val submit: (AlertDialog) -> Unit = { dialog ->
+                    val text = editText.text?.toString() ?: ""
+                    dialog.dismiss()
+                    val quoted = JSONObject.quote(text)
+                    activeWebView?.evaluateJavascript(
+                        "window.__magnoliaNativeTextSubmit && window.__magnoliaNativeTextSubmit($quoted);",
+                        null
+                    )
+                }
+
+                val dialog = AlertDialog.Builder(this@MainActivity)
+                    .setTitle(title.ifBlank { "Search" })
+                    .setView(editText)
+                    .setPositiveButton("OK", null)
+                    .setNegativeButton("Cancel") { d, _ -> d.dismiss() }
+                    .create()
+
+                dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+                dialog.setOnShowListener {
+                    dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+                        submit(dialog)
+                    }
+                    editText.requestFocus()
+                    editText.postDelayed({
+                        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                        @Suppress("DEPRECATION")
+                        imm?.showSoftInput(editText, InputMethodManager.SHOW_FORCED)
+                    }, 120)
+                }
+                editText.setOnEditorActionListener { _, actionId, event ->
+                    if (
+                        actionId == EditorInfo.IME_ACTION_SEARCH ||
+                        actionId == EditorInfo.IME_ACTION_DONE ||
+                        actionId == EditorInfo.IME_ACTION_GO ||
+                        (event != null && event.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
+                    ) {
+                        submit(dialog)
+                        true
+                    } else {
+                        false
+                    }
+                }
+                dialog.show()
+            }
+        }
     }
 
-    private val surfaceCallback = object : SurfaceHolder.Callback {
-        override fun surfaceCreated(holder: SurfaceHolder) {
-            val frame = holder.surfaceFrame
-            MagnoliaBridge.nativeAttachSurface(
-                holder.surface,
-                frame.width(),
-                frame.height()
-            )
+    private val textureListener = object : TextureView.SurfaceTextureListener {
+        override fun onSurfaceTextureAvailable(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
+            if (width > 0 && height > 0) {
+                surfaceTexture.setDefaultBufferSize(width, height)
+            }
+            val oldSurface = mpvSurface
+            val newSurface = Surface(surfaceTexture)
+            mpvSurface = newSurface
+            MagnoliaBridge.nativeAttachSurface(newSurface, width, height)
+            oldSurface?.release()
         }
 
-        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        override fun onSurfaceTextureSizeChanged(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
+            if (width > 0 && height > 0) {
+                surfaceTexture.setDefaultBufferSize(width, height)
+            }
             MagnoliaBridge.nativeResizeSurface(width, height)
         }
 
-        override fun surfaceDestroyed(holder: SurfaceHolder) {
+        override fun onSurfaceTextureDestroyed(surfaceTexture: SurfaceTexture): Boolean {
             MagnoliaBridge.nativeDetachSurface()
+            mpvSurface?.release()
+            mpvSurface = null
+            return true
+        }
+
+        override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) {
+            // No-op: mpv pushes frames directly into the SurfaceTexture.
         }
     }
 
@@ -142,26 +221,28 @@ class MainActivity : TauriActivity() {
                 setBackgroundColor(Color.BLACK)
             }
 
-            val surfaceView = SurfaceView(this).apply {
+            // Use TextureView (not SurfaceView) so mpv renders inside the normal View hierarchy
+            // cleanly underneath the transparent WebView with zero SurfaceFlinger hole-punch
+            // glitches or Chromium white-box backdrop artifacts.
+            val textureView = TextureView(this).apply {
                 layoutParams = FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
                     FrameLayout.LayoutParams.MATCH_PARENT
                 )
+                isOpaque = true
                 isFocusable = false
                 isFocusableInTouchMode = false
                 isClickable = false
-                setZOrderMediaOverlay(false)
-                setZOrderOnTop(false)
-                holder.addCallback(surfaceCallback)
+                surfaceTextureListener = textureListener
             }
-            mpvSurfaceView = surfaceView
+            mpvTextureView = textureView
 
             view.setBackgroundColor(Color.TRANSPARENT)
             view.overScrollMode = View.OVER_SCROLL_NEVER
             view.isFocusable = true
             view.isFocusableInTouchMode = true
 
-            container.addView(surfaceView)
+            container.addView(textureView)
             container.addView(
                 view,
                 FrameLayout.LayoutParams(

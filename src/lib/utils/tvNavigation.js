@@ -256,6 +256,31 @@ function findNextFocusable(current, dir, candidates) {
   return best;
 }
 
+let pendingTextInputEl = null;
+
+function applyNativeTextSubmit(text) {
+  const el = pendingTextInputEl;
+  pendingTextInputEl = null;
+  if (!el || !el.isConnected) return;
+
+  const proto =
+    el.tagName === "TEXTAREA"
+      ? window.HTMLTextAreaElement?.prototype
+      : window.HTMLInputElement?.prototype;
+  const nativeSetter = proto
+    ? Object.getOwnPropertyDescriptor(proto, "value")?.set
+    : null;
+  if (nativeSetter) {
+    nativeSetter.call(el, text);
+  } else {
+    el.value = text;
+  }
+
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+  el.dispatchEvent(new Event("change", { bubbles: true }));
+  focusElement(el, { instant: true });
+}
+
 function activateElement(el) {
   if (!el || !el.isConnected) return;
   const tag = el.tagName;
@@ -265,6 +290,22 @@ function activateElement(el) {
     if (inputType === "checkbox" || inputType === "radio" || inputType === "button" || inputType === "submit") {
       el.click();
       return;
+    }
+    // On Fire TV / Android TV, WebView <input> often refuses to open the remote IME keyboard.
+    // Use our native Android AlertDialog + EditText prompt which always opens the Fire TV
+    // on-screen keyboard and Alexa voice dictation reliably.
+    if (window.MagnoliaAndroid?.promptTextInput) {
+      pendingTextInputEl = el;
+      const label =
+        el.getAttribute("aria-label") ||
+        el.getAttribute("placeholder") ||
+        "Enter text";
+      try {
+        window.MagnoliaAndroid.promptTextInput(label, el.value || "");
+        return;
+      } catch {
+        pendingTextInputEl = null;
+      }
     }
     el.focus();
     el.click();
@@ -505,7 +546,15 @@ export function initTvNavigation() {
     attributeFilter: ["class", "aria-hidden"],
   });
 
-  // Primary entry point called natively from MainActivity.dispatchKeyEvent on Fire TV / Android TV
+  // Primary entry points called natively from MainActivity on Fire TV / Android TV
+  window.__magnoliaNativeTextSubmit = (text) => {
+    try {
+      applyNativeTextSubmit(String(text ?? ""));
+    } catch (err) {
+      console.error("[tvNavigation] error applying native text input", err);
+    }
+  };
+
   window.__magnoliaTvKey = (key) => {
     try {
       handleTvCommand(key, true);

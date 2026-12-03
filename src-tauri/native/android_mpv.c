@@ -16,6 +16,7 @@
 #define MPV_FORMAT_INT64 4
 extern int mpv_set_option(void *ctx, const char *name, int format, void *data);
 extern int mpv_set_option_string(void *ctx, const char *name, const char *data);
+extern int mpv_set_property(void *ctx, const char *name, int format, void *data);
 extern int mpv_set_property_string(void *ctx, const char *name, const char *data);
 extern int av_jni_set_java_vm(void *vm, void *log_ctx);
 
@@ -69,21 +70,33 @@ static void bind_surface_to_mpv_locked(void) {
         return;
     }
     int64_t wid = (int64_t)(intptr_t)g_surface_ref;
-    int rc = mpv_set_option(g_mpv_ctx, "wid", MPV_FORMAT_INT64, &wid);
-    if (rc < 0) {
-        LOGE("mpv_set_option(wid) failed: %d", rc);
+    int wid_rc = mpv_set_property(g_mpv_ctx, "wid", MPV_FORMAT_INT64, &wid);
+    if (wid_rc < 0) {
+        wid_rc = mpv_set_option(g_mpv_ctx, "wid", MPV_FORMAT_INT64, &wid);
     }
+    int size_rc = 0;
     if (g_surface_w > 0 && g_surface_h > 0) {
         char size_buf[64];
         snprintf(size_buf, sizeof(size_buf), "%dx%d", g_surface_w, g_surface_h);
-        mpv_set_property_string(g_mpv_ctx, "android-surface-size", size_buf);
+        size_rc = mpv_set_property_string(g_mpv_ctx, "android-surface-size", size_buf);
     }
-    rc = mpv_set_property_string(g_mpv_ctx, "vo", "gpu");
-    if (rc < 0) {
-        LOGW("mpv_set_property_string(vo=gpu) returned %d, falling back to option", rc);
-        mpv_set_option_string(g_mpv_ctx, "vo", "gpu");
+    mpv_set_property_string(g_mpv_ctx, "gpu-api", "opengl");
+    mpv_set_property_string(g_mpv_ctx, "gpu-context", "android");
+    mpv_set_property_string(g_mpv_ctx, "opengl-es", "yes");
+    mpv_set_property_string(g_mpv_ctx, "hwdec", "mediacodec-copy");
+    int vo_rc = mpv_set_property_string(g_mpv_ctx, "vo", "gpu");
+    if (vo_rc < 0) {
+        LOGW("mpv_set_property_string(vo=gpu) returned %d, falling back to option", vo_rc);
+        vo_rc = mpv_set_option_string(g_mpv_ctx, "vo", "gpu");
     }
-    LOGI("Bound Android Surface (%dx%d) to mpv", g_surface_w, g_surface_h);
+    LOGI(
+        "Bound Android Surface (%dx%d) to mpv (wid_rc=%d, size_rc=%d, vo_rc=%d)",
+        g_surface_w,
+        g_surface_h,
+        wid_rc,
+        size_rc,
+        vo_rc
+    );
 }
 
 // ── JNI callbacks invoked by Rust #[no_mangle] wrappers for MagnoliaBridge ───

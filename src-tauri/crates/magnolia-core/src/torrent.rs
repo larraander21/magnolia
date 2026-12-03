@@ -585,11 +585,6 @@ impl TorrentManager {
         } else {
             128 * 1024 * 1024
         };
-        let worker_threads: usize = if cfg!(any(target_os = "android", target_os = "ios")) {
-            4
-        } else {
-            16
-        };
 
         // No session persistence: librqbit would otherwise re-add every torrent
         // from previous runs *inside* Session::new (blocking app launch), and dev
@@ -609,8 +604,9 @@ impl TorrentManager {
                 ..Default::default()
             }),
             // librqbit 9 holds a blocking-pool permit for every open stream, and the
-            // prefetch reads, the player's http ranges and disk writes share that pool
-            runtime_worker_threads: Some(worker_threads),
+            // prefetch reads, the player's http ranges and disk writes share that pool.
+            // Keep at 16 on all platforms (this is a semaphore permit count, not OS threads).
+            runtime_worker_threads: Some(16),
             // keep recently written pieces in memory so the stream reads them back
             // without touching disk (librqbit 9 dropped its deferred write queue)
             default_storage_factory: Some(
@@ -626,6 +622,7 @@ impl TorrentManager {
                 Some(ListenerOptions {
                     mode: ListenerMode::TcpAndUtp,
                     enable_upnp_port_forwarding: !cfg!(target_os = "android"),
+                    ipv4_only,
                     ..Default::default()
                 })
             } else {
@@ -648,11 +645,10 @@ impl TorrentManager {
             })
         };
 
-        let primary_ipv4_only = cfg!(target_os = "android");
         println!("creating librqbit session...");
         let session = match Session::new_with_opts(
             download_dir.clone(),
-            build_options(persistent_dht(), true, primary_ipv4_only, false),
+            build_options(persistent_dht(), true, false, false),
         ).await {
             Ok(s) => {
                 println!("librqbit session created successfully");
