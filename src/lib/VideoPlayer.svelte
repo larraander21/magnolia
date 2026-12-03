@@ -10,7 +10,7 @@
   import { watchProgressStore } from "./stores/watchProgressStore.js";
 import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTVExternalIds } from "./tmdb.js";
   import { randomSubtitlePreviewBackground } from "./subtitlePreviewBackgrounds.js";
-  import { isWindows, isMacOS, isLinux, isIOS, isMobile, normalizeDialogPath } from "./utils/platform.js";
+  import { isWindows, isMacOS, isLinux, isIOS, isAndroid, isAndroidTV, isMobile, normalizeDialogPath } from "./utils/platform.js";
 
   import { createEventDispatcher } from "svelte";
   import { fade, fly } from "svelte/transition";
@@ -2188,10 +2188,27 @@ let currentSkipSection = null;
     }
   }
 
+  async function openInAndroidPlayer(player) {
+    if (!src) return;
+    try {
+      if (playing) {
+        await invoke("cycle_pause").catch(() => {});
+      }
+      await invoke("open_android_external_video", {
+        url: src,
+        player,
+        title: title || "Magnolia",
+      });
+      closeAllMenus();
+    } catch (error) {
+      console.error(`Failed to open in Android player (${player}):`, error);
+    }
+  }
+
   async function copyStreamLink() {
     if (!src) return;
     try {
-      if (isIOS) {
+      if (isIOS || isAndroid) {
         await invoke("copy_to_clipboard", { text: src });
       }
       if (navigator.clipboard?.writeText) {
@@ -2608,6 +2625,74 @@ let currentSkipSection = null;
     }, 600);
   }
 
+  function handleAndroidBack(event) {
+    if (!isAndroid) return;
+    event?.preventDefault?.();
+
+    if (showSubtitleSettings) {
+      showSubtitleSettings = false;
+      return;
+    }
+    if (
+      showZoomSubmenu ||
+      showStatsSubmenu ||
+      showAudioSubmenu ||
+      showSubtitleSubmenu ||
+      showScalingSubmenu
+    ) {
+      showZoomSubmenu = false;
+      showStatsSubmenu = false;
+      showAudioSubmenu = false;
+      showSubtitleSubmenu = false;
+      showScalingSubmenu = false;
+      return;
+    }
+    if (showPlayerMenu || showChaptersMenu) {
+      closeAllMenus();
+      return;
+    }
+    if (showEpisodesPanel) {
+      showEpisodesPanel = false;
+      return;
+    }
+    if (isAndroidTV && showControls) {
+      showControls = false;
+      return;
+    }
+    close();
+  }
+
+  function handleAndroidMediaKey(event) {
+    const action = event?.detail;
+    if (!action) return;
+    if (action === "play_pause") {
+      togglePlay();
+      showShortcutIndicator(
+        playing ? "pause" : "play",
+        playing ? "Pause" : "Play",
+        playing ? "ri-pause-fill" : "ri-play-fill"
+      );
+    } else if (action === "play" && !playing) {
+      togglePlay();
+      showShortcutIndicator("play", "Play", "ri-play-fill");
+    } else if (action === "pause" && playing) {
+      togglePlay();
+      showShortcutIndicator("pause", "Pause", "ri-pause-fill");
+    } else if (action === "fast_forward" && isFinite(currentTime) && isFinite(duration)) {
+      const newTime = Math.min(duration, currentTime + SEEK_TIME_LONG);
+      currentTime = newTime;
+      invoke("seek_video", { seconds: newTime }).catch(() => {});
+      showShortcutIndicator("seek-forward", "+10s", "ri-speed-fill", 10);
+    } else if (action === "rewind" && isFinite(currentTime)) {
+      const newTime = Math.max(0, currentTime - SEEK_TIME_LONG);
+      currentTime = newTime;
+      invoke("seek_video", { seconds: newTime }).catch(() => {});
+      showShortcutIndicator("seek-backward", "-10s", "ri-rewind-fill", -10);
+    } else if (action === "next" && hasNextEpisode) {
+      goToNextEpisode();
+    }
+  }
+
   function handleKeyPress(event) {
     // Don't handle if user is typing in an input
     if (
@@ -2615,6 +2700,57 @@ let currentSkipSection = null;
       event.target.tagName === "TEXTAREA"
     ) {
       return;
+    }
+
+    if (isAndroidTV) {
+      const hasOpenOverlay =
+        showPlayerMenu ||
+        showChaptersMenu ||
+        showAudioSubmenu ||
+        showSubtitleSubmenu ||
+        showSubtitleSettings ||
+        showStatsSubmenu ||
+        showZoomSubmenu ||
+        showScalingSubmenu ||
+        showEpisodesPanel;
+
+      if (showControls || hasOpenOverlay) {
+        // Keep controls alive while navigating menus/buttons with the TV remote,
+        // and let tvNavigation.js move focus with Arrow keys / activate with Enter.
+        scheduleControlsHide();
+        if (
+          event.key === "ArrowUp" ||
+          event.key === "ArrowDown" ||
+          event.key === "ArrowLeft" ||
+          event.key === "ArrowRight" ||
+          event.key === "Enter"
+        ) {
+          return;
+        }
+      } else {
+        // Controls & menus are hidden: direct TV remote playback shortcuts
+        if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+          event.preventDefault();
+          showControls = true;
+          scheduleControlsHide();
+          requestAnimationFrame(() => {
+            document.querySelector(".video-player .play-btn")?.focus();
+          });
+          return;
+        }
+        if (event.key === "Enter") {
+          event.preventDefault();
+          togglePlay();
+          showControls = true;
+          scheduleControlsHide();
+          showShortcutIndicator(
+            playing ? "pause" : "play",
+            playing ? "Pause" : "Play",
+            playing ? "ri-pause-fill" : "ri-play-fill"
+          );
+          return;
+        }
+      }
     }
 
     if (event.key === "Escape" && showEpisodesPanel) {
@@ -2936,7 +3072,7 @@ let currentSkipSection = null;
 
   onMount(async () => {
     console.log("VideoPlayer mounted");
-    if (isIOS) {
+    if (isIOS || isAndroid) {
       invoke("set_status_bar_hidden", { hidden: true }).catch(() => {});
     }
     
@@ -2955,12 +3091,16 @@ let currentSkipSection = null;
     scalingMode = await invoke('video_scaling_mode').catch(() => null);
     
     // Sync fullscreen state when the native window changes (e.g. macOS green traffic light)
-    if (!isMobile) {
+    if (!isMobile && !isAndroid) {
       const appWindow = getCurrentWindow();
       mpvUnlisteners.push(await appWindow.listen("tauri://resize", syncFullscreenState));
-    } else {
+    } else if (isMobile) {
       window.addEventListener("resize", handleMobileSubtitleResize);
       window.addEventListener("orientationchange", handleMobileSubtitleResize);
+    }
+    if (isAndroid) {
+      window.addEventListener("magnolia-android-back", handleAndroidBack);
+      window.addEventListener("magnolia-media-key", handleAndroidMediaKey);
     }
     window.addEventListener("mousemove", handleDrag);
     window.addEventListener("mouseup", stopDrag);
@@ -3110,7 +3250,7 @@ let currentSkipSection = null;
   });
 
   onDestroy(async () => {
-    if (isIOS) {
+    if (isIOS || isAndroid) {
       invoke("set_status_bar_hidden", { hidden: false }).catch(() => {});
       if (keepAliveEnabled) {
         invoke("set_background_keep_alive", { enabled: false }).catch(() => {});
@@ -3136,6 +3276,10 @@ let currentSkipSection = null;
     if (isMobile) {
       window.removeEventListener("resize", handleMobileSubtitleResize);
       window.removeEventListener("orientationchange", handleMobileSubtitleResize);
+    }
+    if (isAndroid) {
+      window.removeEventListener("magnolia-android-back", handleAndroidBack);
+      window.removeEventListener("magnolia-media-key", handleAndroidMediaKey);
     }
     clearTimeout(controlsTimeout);
     clearTimeout(indicatorTimeout);
@@ -3589,7 +3733,7 @@ let currentSkipSection = null;
             {/if}
 
             <!-- Actions -->
-            {#if isIOS}
+            {#if isIOS || isAndroid}
               <button
                 class="player-track-option menu-item"
                 on:click|stopPropagation={toggleKeepAlive}
@@ -3618,7 +3762,32 @@ let currentSkipSection = null;
                   <i class="ri-play-circle-line"></i> Open in Outplayer
                 </span>
               </button>
-            {:else if !isMobile}
+            {:else if isAndroid && src}
+              <button
+                class="player-track-option menu-item"
+                on:click|stopPropagation={() => openInAndroidPlayer("vlc")}
+              >
+                <span class="player-track-info">
+                  <i class="ri-external-link-line"></i> Open in VLC
+                </span>
+              </button>
+              <button
+                class="player-track-option menu-item"
+                on:click|stopPropagation={() => openInAndroidPlayer("mx")}
+              >
+                <span class="player-track-info">
+                  <i class="ri-play-circle-line"></i> Open in MX Player
+                </span>
+              </button>
+              <button
+                class="player-track-option menu-item"
+                on:click|stopPropagation={() => openInAndroidPlayer("chooser")}
+              >
+                <span class="player-track-info">
+                  <i class="ri-external-link-line"></i> Open in external player
+                </span>
+              </button>
+            {:else if !isMobile && !isAndroid}
               <button
                 class="player-track-option menu-item"
                 on:click={openInExternalPlayer}
@@ -4184,7 +4353,7 @@ let currentSkipSection = null;
         {/if}
       </div>
 
-      {#if !isMobile}
+      {#if !isMobile && !isAndroid}
         {#if pipMode}
           <button
             on:click={togglePipAlwaysOnTop}

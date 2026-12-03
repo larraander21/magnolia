@@ -4,7 +4,7 @@
   import { cubicOut } from "svelte/easing";
   import { invoke } from "@tauri-apps/api/core";
   import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
-  import { isIOS, mobileModalLayer, normalizeDialogPath } from "./utils/platform.js";
+  import { isIOS, isAndroid, mobileModalLayer, normalizeDialogPath } from "./utils/platform.js";
 
   export let media = null;
   export let details = null;
@@ -79,7 +79,7 @@
   async function importFolder() {
     showImportMenu = false;
     try {
-      if (isIOS) {
+      if (isIOS || isAndroid) {
         const folderPath = await invoke("pick_ios_folder");
         if (!folderPath) return;
         await doImport([folderPath]);

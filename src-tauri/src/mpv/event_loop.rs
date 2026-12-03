@@ -13,11 +13,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager};
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 use keepawake::{Builder, KeepAwake};
 
 pub struct WakeLockManager {
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     lock: Option<KeepAwake>,
     is_active: bool,
 }
@@ -25,7 +25,7 @@ pub struct WakeLockManager {
 impl WakeLockManager {
     pub fn new() -> Self {
         Self {
-            #[cfg(not(target_os = "ios"))]
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
             lock: None,
             is_active: false,
         }
@@ -49,7 +49,14 @@ impl WakeLockManager {
             #[cfg(debug_assertions)]
             println!("[WakeLock] enabled (iOS idleTimerDisabled)");
         }
-        #[cfg(not(target_os = "ios"))]
+        #[cfg(target_os = "android")]
+        {
+            unsafe {
+                super::ffi::magnolia_android_set_keep_screen_on(1);
+            }
+            self.is_active = true;
+        }
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         {
             match Builder::default().display(true).idle(false).create() {
                 Ok(lock) => {
@@ -77,7 +84,14 @@ impl WakeLockManager {
             #[cfg(debug_assertions)]
             println!("[WakeLock] disabled (iOS idleTimerDisabled)");
         }
-        #[cfg(not(target_os = "ios"))]
+        #[cfg(target_os = "android")]
+        {
+            unsafe {
+                super::ffi::magnolia_android_set_keep_screen_on(0);
+            }
+            self.is_active = false;
+        }
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         {
             self.lock.take();
             self.is_active = false;

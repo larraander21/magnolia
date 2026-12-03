@@ -2,7 +2,7 @@ use log::warn;
 use std::ffi::c_void;
 use std::os::raw::{c_char, c_int};
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios", target_os = "android"))]
 pub(super) fn ensure_numeric_locale_for_mpv() {
     // libmpv requires LC_NUMERIC to be "C" for mpv_create().
     unsafe {
@@ -257,7 +257,7 @@ pub(crate) struct SoiaUtils {
     _private: [u8; 0],
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android")))]
 #[link(name = "soia_utils")]
 unsafe extern "C" {
     /// Create a SoiaUtils instance that embeds mpv into `window`.
@@ -397,4 +397,73 @@ pub(crate) unsafe fn soia_utils_uses_render_context(_utils: *mut SoiaUtils) -> i
 #[cfg(target_os = "ios")]
 pub(crate) unsafe fn soia_utils_destroy(_utils: *mut SoiaUtils) {
     magnolia_ios_mpv_detach();
+}
+
+// Android: real libmpv.so renders into a SurfaceView layered behind the transparent
+// Android WebView (see native/android_mpv.c and android-src/.../MainActivity.kt).
+#[cfg(target_os = "android")]
+unsafe extern "C" {
+    pub(crate) fn magnolia_android_mpv_set_ctx(mpv_ctx: *mut c_void);
+    pub(crate) fn magnolia_android_mpv_detach();
+    pub(crate) fn magnolia_android_set_keep_screen_on(enabled: c_int);
+    pub(crate) fn magnolia_android_set_status_bar_hidden(hidden: c_int);
+    pub(crate) fn magnolia_android_set_keep_alive(enabled: c_int);
+    pub(crate) fn magnolia_android_open_url(url: *const c_char);
+    pub(crate) fn magnolia_android_open_external_video(
+        url: *const c_char,
+        player: *const c_char,
+        title: *const c_char,
+    );
+    pub(crate) fn magnolia_android_copy_text(text: *const c_char);
+    pub(crate) fn magnolia_android_sync_safe_area();
+    pub(crate) fn magnolia_android_pick_folder() -> *mut c_char;
+    pub(crate) fn magnolia_android_stage_content_uri(uri: *const c_char) -> *mut c_char;
+    pub(crate) fn magnolia_android_free_str(ptr: *mut c_char);
+    pub(crate) fn magnolia_android_is_tv() -> c_int;
+    pub(crate) fn magnolia_android_exit_app();
+}
+
+#[cfg(target_os = "android")]
+pub(crate) unsafe fn soia_utils_create(
+    mpv_ctx: *mut c_void,
+    _window: *const c_void,
+    _display: *const c_void,
+    _mode: i32,
+    _auth_payload: *const c_char,
+    _auth_signature_hex: *const c_char,
+) -> *mut SoiaUtils {
+    magnolia_android_mpv_set_ctx(mpv_ctx);
+    std::ptr::NonNull::<SoiaUtils>::dangling().as_ptr()
+}
+
+#[cfg(target_os = "android")]
+pub(crate) unsafe fn soia_utils_render_target_resize(
+    _utils: *mut SoiaUtils,
+    _width: u32,
+    _height: u32,
+) {}
+
+#[cfg(target_os = "android")]
+pub(crate) unsafe fn soia_utils_render_context_update(_utils: *mut SoiaUtils) {}
+
+#[cfg(target_os = "android")]
+pub(crate) unsafe fn soia_utils_uses_render_context(_utils: *mut SoiaUtils) -> i32 {
+    0
+}
+
+#[cfg(target_os = "android")]
+pub(crate) unsafe fn soia_utils_destroy(_utils: *mut SoiaUtils) {
+    magnolia_android_mpv_detach();
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_chair_magnolia_MagnoliaBridge_nativeInitTls<'local>(
+    mut unowned_env: jni::EnvUnowned<'local>,
+    _class: jni::objects::JClass<'local>,
+    context: jni::objects::JObject<'local>,
+) {
+    unowned_env
+        .with_env(|env| rustls_platform_verifier::android::init_with_env(env, context))
+        .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
 }

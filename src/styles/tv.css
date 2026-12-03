@@ -1,0 +1,73 @@
+/* Android TV (10-foot Leanback) focus rings, overscan padding, and remote UX */
+
+html.tv {
+  --tv-focus-color: var(--accent-color, #d376c3);
+  --tv-overscan-x: 28px;
+  --tv-overscan-y: 18px;
+}
+
+/* Crisp glowing focus ring for all focusable controls on TV */
+html.tv button:focus,
+html.tv a:focus,
+html.tv input:focus,
+html.tv select:focus,
+html.tv textarea:focus,
+html.tv [tabindex]:focus {
+  outline: 3px solid var(--tv-focus-color) !important;
+  outline-offset: 3px !important;
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--tv-focus-color) 28%, transparent) !important;
+  position: relative;
+  z-index: 6;
+}
+
+/* Cards pop slightly forward when highlighted with the TV remote */
+html.tv .media-card:focus,
+html.tv .carousel-item:focus,
+html.tv .episode-card:focus,
+html.tv .episode-item:focus,
+html.tv .season-card:focus,
+html.tv .result-card:focus,
+html.tv .search-result-item:focus {
+  transform: scale(1.045);
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.16s ease;
+  z-index: 8;
+}
+
+/* Subtle TV overscan safety margins (does not affect full-bleed video) */
+html.tv .titlebar {
+  padding-left: var(--tv-overscan-x);
+  padding-right: var(--tv-overscan-x);
+}
+
+html.tv .dashboard,
+html.tv .detail-content,
+html.tv .view-all-page {
+  padding-left: max(var(--tv-overscan-x), 32px);
+  padding-right: max(var(--tv-overscan-x), 32px);
+  padding-bottom: max(var(--tv-overscan-y), 28px);
+}
+
+html.tv .player-header {
+  top: max(22px, var(--tv-overscan-y));
+  left: var(--tv-overscan-x);
+  right: var(--tv-overscan-x);
+}
+
+html.tv .video-player .controls {
+  padding: 20px var(--tv-overscan-x) max(22px, var(--tv-overscan-y)) var(--tv-overscan-x);
+}
+
+html.tv .video-player .control-buttons button {
+  width: 44px;
+  height: 44px;
+}
+
+html.tv .video-player .play-btn {
+  width: 48px;
+  height: 48px;
+}
+
+/* Hide hover-only tooltips and desktop window handles on TV */
+html.tv .window-controls {
+  display: none !important;
+}

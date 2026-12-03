@@ -428,6 +428,38 @@ fn open_external_url(url: String) -> Result<(), String> {
         }
     }
 
+    #[cfg(target_os = "android")]
+    {
+        if let Ok(c_url) = std::ffi::CString::new(url) {
+            unsafe {
+                crate::mpv::ffi::magnolia_android_open_url(c_url.as_ptr());
+            }
+        }
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+fn open_android_external_video(url: String, player: String, title: String) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        if let (Ok(c_url), Ok(c_player), Ok(c_title)) = (
+            std::ffi::CString::new(url),
+            std::ffi::CString::new(player),
+            std::ffi::CString::new(title),
+        ) {
+            unsafe {
+                crate::mpv::ffi::magnolia_android_open_external_video(
+                    c_url.as_ptr(),
+                    c_player.as_ptr(),
+                    c_title.as_ptr(),
+                );
+            }
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = (url, player, title);
     Ok(())
 }
 
@@ -437,7 +469,11 @@ fn set_status_bar_hidden(hidden: bool) {
     unsafe {
         crate::mpv::ffi::magnolia_ios_set_status_bar_hidden(if hidden { 1 } else { 0 });
     }
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(target_os = "android")]
+    unsafe {
+        crate::mpv::ffi::magnolia_android_set_status_bar_hidden(if hidden { 1 } else { 0 });
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     let _ = hidden;
 }
 
@@ -459,7 +495,23 @@ async fn pick_ios_folder() -> Result<Option<String>, String> {
         .await
         .map_err(|e| e.to_string())?
     }
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(target_os = "android")]
+    {
+        tokio::task::spawn_blocking(|| {
+            unsafe {
+                let ptr = crate::mpv::ffi::magnolia_android_pick_folder();
+                if ptr.is_null() {
+                    return Ok(None);
+                }
+                let s = std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned();
+                crate::mpv::ffi::magnolia_android_free_str(ptr);
+                Ok(Some(s))
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     {
         Ok(None)
     }
@@ -475,7 +527,15 @@ fn copy_to_clipboard(text: String) -> Result<(), String> {
             }
         }
     }
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(target_os = "android")]
+    {
+        if let Ok(c_text) = std::ffi::CString::new(text) {
+            unsafe {
+                crate::mpv::ffi::magnolia_android_copy_text(c_text.as_ptr());
+            }
+        }
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     let _ = text;
     Ok(())
 }
@@ -486,7 +546,11 @@ fn set_background_keep_alive(enabled: bool) -> Result<(), String> {
     unsafe {
         crate::mpv::ffi::magnolia_ios_set_keep_alive(if enabled { 1 } else { 0 });
     }
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(target_os = "android")]
+    unsafe {
+        crate::mpv::ffi::magnolia_android_set_keep_alive(if enabled { 1 } else { 0 });
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     let _ = enabled;
     Ok(())
 }
@@ -497,7 +561,29 @@ fn sync_safe_area() -> Result<(), String> {
     unsafe {
         crate::mpv::ffi::magnolia_ios_sync_safe_area();
     }
+    #[cfg(target_os = "android")]
+    unsafe {
+        crate::mpv::ffi::magnolia_android_sync_safe_area();
+    }
     Ok(())
+}
+
+#[tauri::command]
+fn is_android_tv() -> bool {
+    #[cfg(target_os = "android")]
+    unsafe {
+        return crate::mpv::ffi::magnolia_android_is_tv() != 0;
+    }
+    #[cfg(not(target_os = "android"))]
+    false
+}
+
+#[tauri::command]
+fn exit_android_app() {
+    #[cfg(target_os = "android")]
+    unsafe {
+        crate::mpv::ffi::magnolia_android_exit_app();
+    }
 }
 
 /// The custom traffic-light inset, kept in sync with `trafficLightPosition` in
@@ -834,71 +920,81 @@ pub fn run() {
 
             // ── initialise libmpv and embed it under the WebView ──────────
             {
-                use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-                #[cfg(target_os = "linux")]
-                use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
-
-                let wh = main_window
-                    .window_handle()
-                    .map_err(|e| -> Box<dyn std::error::Error> { Box::new(e) })?;
-
-                // only the x11 and wayland handles need the display connection
-                #[cfg(target_os = "linux")]
-                let dh = main_window
-                    .display_handle()
-                    .map_err(|e| -> Box<dyn std::error::Error> { Box::new(e) })?;
-
-                // soia_utils embed mode: macOS = 0 (native/Metal),
-                // X11/HWND = 1 (wid), Wayland = 2 (render context).
+                #[cfg(not(target_os = "android"))]
                 let (raw_window_ptr, display_ptr, embed_mode): (
                     *const std::ffi::c_void,
                     Option<*const std::ffi::c_void>,
                     i32,
-                ) = match wh.as_raw() {
-                    #[cfg(target_os = "macos")]
-                    RawWindowHandle::AppKit(h) => {
-                        (h.ns_view.as_ptr() as *const std::ffi::c_void, None, 0)
-                    }
-                    #[cfg(target_os = "ios")]
-                    RawWindowHandle::UiKit(h) => {
-                        (h.ui_view.as_ptr() as *const std::ffi::c_void, None, 0)
-                    }
-                    #[cfg(target_os = "windows")]
-                    RawWindowHandle::Win32(h) => {
-                        (h.hwnd.get() as *const std::ffi::c_void, None, 1)
-                    }
+                ) = {
+                    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
                     #[cfg(target_os = "linux")]
-                    RawWindowHandle::Xcb(h) => {
-                        let connection = match dh.as_raw() {
-                            RawDisplayHandle::Xcb(d) => {
-                                d.connection.map(|p| p.as_ptr() as *const std::ffi::c_void)
-                            }
-                            _ => None,
-                        };
-                        (h.window.get() as *const std::ffi::c_void, connection, mpv::gtk_video::EMBED_MODE_GTK)
-                    }
+                    use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+
+                    let wh = main_window
+                        .window_handle()
+                        .map_err(|e| -> Box<dyn std::error::Error> { Box::new(e) })?;
+
+                    // only the x11 and wayland handles need the display connection
                     #[cfg(target_os = "linux")]
-                    RawWindowHandle::Xlib(h) => {
-                        let display = match dh.as_raw() {
-                            RawDisplayHandle::Xlib(d) => {
-                                d.display.map(|p| p.as_ptr() as *const std::ffi::c_void)
-                            }
-                            _ => None,
-                        };
-                        (h.window as *const std::ffi::c_void, display, mpv::gtk_video::EMBED_MODE_GTK)
+                    let dh = main_window
+                        .display_handle()
+                        .map_err(|e| -> Box<dyn std::error::Error> { Box::new(e) })?;
+
+                    // soia_utils embed mode: macOS = 0 (native/Metal),
+                    // X11/HWND = 1 (wid), Wayland = 2 (render context).
+                    match wh.as_raw() {
+                        #[cfg(target_os = "macos")]
+                        RawWindowHandle::AppKit(h) => {
+                            (h.ns_view.as_ptr() as *const std::ffi::c_void, None, 0)
+                        }
+                        #[cfg(target_os = "ios")]
+                        RawWindowHandle::UiKit(h) => {
+                            (h.ui_view.as_ptr() as *const std::ffi::c_void, None, 0)
+                        }
+                        #[cfg(target_os = "windows")]
+                        RawWindowHandle::Win32(h) => {
+                            (h.hwnd.get() as *const std::ffi::c_void, None, 1)
+                        }
+                        #[cfg(target_os = "linux")]
+                        RawWindowHandle::Xcb(h) => {
+                            let connection = match dh.as_raw() {
+                                RawDisplayHandle::Xcb(d) => {
+                                    d.connection.map(|p| p.as_ptr() as *const std::ffi::c_void)
+                                }
+                                _ => None,
+                            };
+                            (h.window.get() as *const std::ffi::c_void, connection, mpv::gtk_video::EMBED_MODE_GTK)
+                        }
+                        #[cfg(target_os = "linux")]
+                        RawWindowHandle::Xlib(h) => {
+                            let display = match dh.as_raw() {
+                                RawDisplayHandle::Xlib(d) => {
+                                    d.display.map(|p| p.as_ptr() as *const std::ffi::c_void)
+                                }
+                                _ => None,
+                            };
+                            (h.window as *const std::ffi::c_void, display, mpv::gtk_video::EMBED_MODE_GTK)
+                        }
+                        #[cfg(target_os = "linux")]
+                        RawWindowHandle::Wayland(h) => {
+                            let display = match dh.as_raw() {
+                                RawDisplayHandle::Wayland(d) => {
+                                    Some(d.display.as_ptr() as *const std::ffi::c_void)
+                                }
+                                _ => None,
+                            };
+                            (h.surface.as_ptr() as *const std::ffi::c_void, display, 2)
+                        }
+                        _ => return Err("unsupported platform window handle".into()),
                     }
-                    #[cfg(target_os = "linux")]
-                    RawWindowHandle::Wayland(h) => {
-                        let display = match dh.as_raw() {
-                            RawDisplayHandle::Wayland(d) => {
-                                Some(d.display.as_ptr() as *const std::ffi::c_void)
-                            }
-                            _ => None,
-                        };
-                        (h.surface.as_ptr() as *const std::ffi::c_void, display, 2)
-                    }
-                    _ => return Err("unsupported platform window handle".into()),
                 };
+
+                #[cfg(target_os = "android")]
+                let (raw_window_ptr, display_ptr, embed_mode): (
+                    *const std::ffi::c_void,
+                    Option<*const std::ffi::c_void>,
+                    i32,
+                ) = (std::ptr::null(), None, 0);
 
                 let mpv_handle = mpv::MpvHandle::new(
                     raw_window_ptr,
@@ -1088,11 +1184,14 @@ pub fn run() {
             updater::enable_touch_id_sudo,
             updater::is_touch_id_sudo_enabled,
             open_external_url,
+            open_android_external_video,
             set_status_bar_hidden,
             pick_ios_folder,
             copy_to_clipboard,
             set_background_keep_alive,
             sync_safe_area,
+            is_android_tv,
+            exit_android_app,
             set_traffic_lights_visible,
             load_file,
             video_scaling_mode,

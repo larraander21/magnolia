@@ -103,6 +103,41 @@ fn main() {
         return;
     }
 
+    if target_os == "android" {
+        let abi = match target_triple.as_str() {
+            "aarch64-linux-android" => "arm64-v8a",
+            "armv7-linux-androideabi" => "armeabi-v7a",
+            "x86_64-linux-android" => "x86_64",
+            "i686-linux-android" => "x86",
+            other => panic!("Unsupported Android Rust target: {}", other),
+        };
+        let android_mpv_dir = env::var("ANDROID_MPV_LIB_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from(&manifest_dir).join("libs").join("android-mpv").join(abi));
+        if !android_mpv_dir.join("libmpv.so").exists() {
+            panic!(
+                "\n[!] Missing Android libmpv.so for {} at {}\n    Download full-{}.jar from media-kit/libmpv-android-video-build and extract lib/{}/libmpv.so there.\n",
+                abi,
+                android_mpv_dir.display(),
+                abi,
+                abi
+            );
+        }
+        cc::Build::new()
+            .file("native/android_mpv.c")
+            .compile("magnolia_android_mpv");
+        println!("cargo:rustc-link-search=native={}", android_mpv_dir.display());
+        println!("cargo:rustc-link-lib=dylib=mpv");
+        println!("cargo:rustc-link-lib=log");
+        println!("cargo:rustc-link-lib=android");
+        println!("cargo:rerun-if-changed=native/android_mpv.c");
+        println!("cargo:rerun-if-changed=build.rs");
+        println!("cargo:rerun-if-env-changed=TARGET");
+        println!("cargo:rerun-if-env-changed=ANDROID_MPV_LIB_DIR");
+        tauri_build::build();
+        return;
+    }
+
     let windows_link_name = if mpv_lib_dir.join("mpv.lib").exists() {
         Some("mpv")
     } else if mpv_lib_dir.join("mpv-2.lib").exists() {

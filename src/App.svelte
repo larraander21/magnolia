@@ -21,7 +21,7 @@
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { invoke } from "@tauri-apps/api/core";
   import { setupLogging } from "./lib/consoleLogger.js";
-  import { isLinux, isMacOS, isMobile } from "./lib/utils/platform.js";
+  import { isLinux, isMacOS, isAndroid, isMobile } from "./lib/utils/platform.js";
   import { scrollHoverGuard } from "./lib/utils/scrollHoverGuard.js";
   import { HOME_ROWS } from "./lib/browseLists.js";
   
@@ -322,7 +322,45 @@
   function closeWindow() {
     getCurrentWindow().close();
   }
+
+  function handleAndroidBack(e) {
+    if (!isAndroid || e?.defaultPrevented) return;
+    // VideoPlayer listens on window first (in capture/bubble or handles itself)
+    if (showVideoPlayer) return;
+
+    if (confirmClearHistory) {
+      confirmClearHistory = false;
+      return;
+    }
+    if (activeModal) {
+      closeModal();
+      return;
+    }
+    // Check if an inner modal inside MediaDetail is currently open (click its close button)
+    const innerClose = document.querySelector(
+      ".torrent-selector-overlay .close-btn, .torrent-manager-overlay .close-btn, .subtitle-pack-overlay .close-btn, .file-selector-overlay .close-btn, .error-modal .close-btn"
+    );
+    if (innerClose) {
+      innerClose.click();
+      return;
+    }
+    if (settingsActive) {
+      settingsActive = false;
+      return;
+    }
+    if (searchActive) {
+      searchActive = false;
+      return;
+    }
+    if (selectedMedia || viewAllData) {
+      navigateBack();
+      return;
+    }
+    invoke("exit_android_app").catch(() => {});
+  }
 </script>
+
+<svelte:window on:magnolia-android-back={handleAndroidBack} />
 
 <main class:video-active={showVideoPlayer}>
   <Onboarding bind:visible={onboardingVisible} />
@@ -354,7 +392,7 @@
     />
   {/if}
 
-  <div class="titlebar-wrapper" class:hidden={showVideoPlayer && (isMobile || pipMode || !videoControlsVisible)}>
+  <div class="titlebar-wrapper" class:hidden={showVideoPlayer && (isMobile || isAndroid || pipMode || !videoControlsVisible)}>
     <TitleBar 
       bind:searchActive 
       bind:settingsActive
@@ -433,7 +471,7 @@
     {/if}
   {/if}
   
-  {#if !isMobile}
+  {#if !isMobile && !isAndroid}
     <Updater />
   {/if}
 

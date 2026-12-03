@@ -28,9 +28,25 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-/// Convert a percent-encoded `file://` URI (as returned by `tauri-plugin-dialog` on iOS)
+/// Convert a percent-encoded `file://` URI (iOS) or Android SAF `content://` URI
 /// into a plain local filesystem path for `std::fs` and `libmpv`.
 pub fn normalize_local_path(raw: &str) -> String {
+    #[cfg(target_os = "android")]
+    if raw.starts_with("content://") {
+        if let Ok(c_uri) = std::ffi::CString::new(raw) {
+            unsafe {
+                let ptr = crate::mpv::ffi::magnolia_android_stage_content_uri(c_uri.as_ptr());
+                if !ptr.is_null() {
+                    let staged = std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned();
+                    crate::mpv::ffi::magnolia_android_free_str(ptr);
+                    if !staged.is_empty() {
+                        return staged;
+                    }
+                }
+            }
+        }
+    }
+
     let stripped = if let Some(rest) = raw.strip_prefix("file://localhost") {
         rest
     } else if let Some(rest) = raw.strip_prefix("file://") {

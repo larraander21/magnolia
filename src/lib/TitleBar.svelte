@@ -2,13 +2,13 @@
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import SearchBar from "./SearchBar.svelte";
   import SettingsPanel from "./SettingsPanel.svelte";
-  import { isMacOS, isMobile } from "./utils/platform.js";
+  import { isMacOS, isMobile, isAndroidTV } from "./utils/platform.js";
 
   export let searchActive = false;
   export let settingsActive = false;
   export let accentColor = null;
   export let immersive = false;
-  const appWindow = isMobile ? null : getCurrentWindow();
+  const appWindow = isMobile || isAndroidTV ? null : getCurrentWindow();
 
   $: if (isMobile && searchActive && settingsActive) {
     settingsActive = false;
@@ -53,7 +53,7 @@
   class="titlebar"
   class:immersive-mode={immersive}
   class:mobile-titlebar={isMobile}
-  data-tauri-drag-region={!isMobile ? "" : undefined}
+  data-tauri-drag-region={!isMobile && !isAndroidTV ? "" : undefined}
   style={accentColor
     ? `--dynamic-accent: ${accentColor}; background: linear-gradient(135deg, rgba(${hexToRgb(accentColor)}, 0.35), rgba(10, 10, 10, 0.95));`
     : ""}
@@ -103,28 +103,30 @@
         <SettingsPanel bind:settingsActive />
       {/if}
     </div>
-    <div class="titlebar-controls windows window-controls">
-      <button
-        class="titlebar-button minimize"
-        on:click={minimizeWindow}
-        aria-label="Minimize"
-      >
-        <i class="ri-subtract-line"></i>
-      </button>
-      <button
-        class="titlebar-button maximize"
-        on:click={maximizeWindow}
-        aria-label="Maximize"
-      >
-        <i class="ri-stop-line"></i>
-      </button>
-      <button
-        class="titlebar-button close"
-        on:click={closeWindow}
-        aria-label="Close"
-      >
-        <i class="ri-close-line"></i>
-      </button>
-    </div>
+    {#if !isAndroidTV}
+      <div class="titlebar-controls windows window-controls">
+        <button
+          class="titlebar-button minimize"
+          on:click={minimizeWindow}
+          aria-label="Minimize"
+        >
+          <i class="ri-subtract-line"></i>
+        </button>
+        <button
+          class="titlebar-button maximize"
+          on:click={maximizeWindow}
+          aria-label="Maximize"
+        >
+          <i class="ri-stop-line"></i>
+        </button>
+        <button
+          class="titlebar-button close"
+          on:click={closeWindow}
+          aria-label="Close"
+        >
+          <i class="ri-close-line"></i>
+        </button>
+      </div>
+    {/if}
   {/if}
 </div>

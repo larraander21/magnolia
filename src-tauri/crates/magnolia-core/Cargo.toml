@@ -16,13 +16,18 @@ anyhow = "1"
 tracing = "0.1"
 log = "0.4"
 
-librqbit = { version = "9.0.1", features = ["storage_middleware"] }
 bytes = "1"
 url = "2"
 axum = { version = "0.8", features = ["http2"] }
 tower-http = { version = "0.7", features = ["cors"] }
 tokio-util = { version = "0.7", features = ["io"] }
 futures-util = "0.3"
+
+[target.'cfg(target_os = "android")'.dependencies]
+librqbit = { version = "9.0.1", default-features = false, features = ["rust-tls", "http-api-client", "storage_middleware"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+librqbit = { version = "9.0.1", features = ["storage_middleware"] }
 
 reqwest = { version = "0.13", features = ["json", "blocking", "query"] }
 regex = "1.10"

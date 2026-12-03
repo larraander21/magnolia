@@ -122,7 +122,7 @@ impl Logger {
         }
         // windows gets its backend log through BACKEND_SINK instead, the std handles
         // aren't redirectable there and capturing would only duplicate lines in debug builds
-        if cfg!(windows) {
+        if cfg!(any(windows, target_os = "android")) {
             return;
         }
         let backend_log = Arc::clone(&self.backend_log_file);

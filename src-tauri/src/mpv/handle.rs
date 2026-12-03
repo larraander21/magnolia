@@ -1,5 +1,5 @@
 use super::event_loop::mpv_event_loop;
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios", target_os = "android"))]
 use super::ffi::ensure_numeric_locale_for_mpv;
 use super::ffi::{
     mpv_command, mpv_create, mpv_create_client, mpv_destroy, mpv_format, mpv_free,
@@ -89,7 +89,7 @@ impl MpvHandle {
         mode: i32,
         app_handle: AppHandle,
     ) -> Result<Self, String> {
-        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios", target_os = "android"))]
         ensure_numeric_locale_for_mpv();
 
         // the vulkan loader doesn't pick up the moltenvk manifest bundled in
@@ -163,6 +163,27 @@ impl MpvHandle {
             set_str("video-rotate", "no");
         }
 
+        // Android: initialize with vo=null + force-window=no; Kotlin's SurfaceView binds
+        // its Surface via `wid` and switches vo=gpu once surfaceCreated fires (or immediately
+        // inside soia_utils_create if the Surface is already ready).
+        #[cfg(target_os = "android")]
+        {
+            use tauri::Manager;
+            set_str("vo", "null");
+            set_str("force-window", "no");
+            set_str("gpu-context", "android");
+            set_str("opengl-es", "yes");
+            set_str("hwdec", "mediacodec,mediacodec-copy");
+            set_str("ao", "audiotrack,opensles");
+            set_str("video-rotate", "no");
+            if let Ok(cache_dir) = app_handle.path().app_cache_dir() {
+                let _ = std::fs::create_dir_all(&cache_dir);
+                let cache_str = cache_dir.to_string_lossy();
+                set_str("gpu-shader-cache-dir", &cache_str);
+                set_str("icc-cache-dir", &cache_str);
+            }
+        }
+
         // Hardware decode. On Linux the bundled ffmpeg's hw paths (nvdec/vdpau)
         // segfaulted inside avcodec_send_packet on NVIDIA driver stacks, and the
         // bundled libmpv has no GL interop for zero-copy decode anyway. On the
@@ -175,7 +196,7 @@ impl MpvHandle {
             let hwdec = std::env::var("MAGNOLIA_HWDEC").unwrap_or_else(|_| default.into());
             set_str("hwdec", &hwdec);
         }
-        #[cfg(not(any(target_os = "linux", target_os = "ios")))]
+        #[cfg(not(any(target_os = "linux", target_os = "ios", target_os = "android")))]
         set_str("hwdec", "auto");
         set_str("osc", "no");
         set_str("osd-level", "0");
@@ -186,14 +207,14 @@ impl MpvHandle {
         // The back-buffer lets short rewinds replay from RAM instead of
         // re-requesting ranges (which would reopen the torrent stream).
         set_str("cache", "yes");
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", target_os = "android"))]
         {
-            // Keep RAM footprint conservative on iOS to avoid Jetsam kills.
+            // Keep RAM footprint conservative on mobile / Android TV boxes to avoid OOM/Jetsam kills.
             set_str("demuxer-max-bytes", "64MiB");
             set_str("demuxer-max-back-bytes", "16MiB");
             set_str("demuxer-readahead-secs", "120");
         }
-        #[cfg(not(target_os = "ios"))]
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         {
             set_str("demuxer-max-bytes", "256MiB");
             set_str("demuxer-max-back-bytes", "64MiB");

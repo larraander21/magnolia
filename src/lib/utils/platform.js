@@ -1,8 +1,8 @@
-// Platform detection via the Tauri OS plugin. UA sniffing is unreliable in
-// this app: both macOS WKWebView and Linux WebKitGTK are WebKit, and WebKitGTK
-// can report a Mac-like user agent, so feature/UA checks meant for macOS also
-// pass on Linux. plugin-os reads the real OS from the backend and is
-// synchronous in Tauri v2.
+// Platform detection via the Tauri OS plugin + native Android TV detection.
+// UA sniffing is unreliable in this app: both macOS WKWebView and Linux WebKitGTK
+// are WebKit, and WebKitGTK can report a Mac-like user agent. plugin-os reads
+// the real OS from the backend synchronously in Tauri v2.
+import { invoke } from "@tauri-apps/api/core";
 import { platform } from "@tauri-apps/plugin-os";
 
 const current = platform();
@@ -12,7 +12,28 @@ export const isWindows = current === "windows";
 export const isLinux = current === "linux";
 export const isIOS = current === "ios";
 export const isAndroid = current === "android";
-export const isMobile = isIOS || isAndroid;
+
+// Resolved once before mounting <App /> via initPlatform().
+// On Android TV, isAndroidTV = true and isMobile = false so the TV uses the
+// widescreen 10-foot layout instead of the compact phone layout.
+export let isAndroidTV = false;
+export let isMobile = isIOS || isAndroid;
+
+export async function initPlatform() {
+  if (isAndroid) {
+    try {
+      const tv = await Promise.race([
+        invoke("is_android_tv"),
+        new Promise((resolve) => setTimeout(() => resolve(false), 1500)),
+      ]);
+      isAndroidTV = Boolean(tv);
+      isMobile = !isAndroidTV;
+    } catch {
+      isAndroidTV = false;
+      isMobile = true;
+    }
+  }
+}
 
 let openMobileModals = 0;
 
@@ -36,7 +57,8 @@ export function mobileModalLayer() {
 }
 
 // Normalize a value returned by @tauri-apps/plugin-dialog into a local POSIX
-// filesystem path (iOS returns percent-encoded file:// URIs).
+// filesystem path (iOS returns percent-encoded file:// URIs; Android content://
+// URIs are passed through and staged to a local temp file by Rust).
 export function normalizeDialogPath(selected) {
   if (!selected) return "";
   const raw = typeof selected === "string" ? selected : selected.path || "";

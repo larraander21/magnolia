@@ -3,7 +3,7 @@
   import { invoke } from '@tauri-apps/api/core';
   import { open } from '@tauri-apps/plugin-dialog';
   import { openModal } from './stores/modalStore.js';
-  import { isLinux, isMobile } from './utils/platform.js';
+  import { isLinux, isAndroid, isMobile } from './utils/platform.js';
   
   export let settingsActive = false;
   
@@ -232,7 +232,7 @@
   {#if settingsActive}
     <div class="settings-panel">
       <div class="settings-content">
-        {#if !isMobile}
+        {#if !isMobile && !isAndroid}
           <div class="setting-item">
             <div class="setting-label">
               <span>External video player</span>
@@ -369,7 +369,7 @@
           </div>
         </div>
 
-        {#if !isMobile}
+        {#if !isMobile && !isAndroid}
           <div class="setting-item">
             <div class="setting-label">
               <span>{isLinux ? 'Notify about new versions on startup' : 'Check for updates on startup'}</span>

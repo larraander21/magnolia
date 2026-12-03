@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { getVersion } from '@tauri-apps/api/app';
   import { invoke } from '@tauri-apps/api/core';
-  import { isLinux, isMobile } from './utils/platform.js';
+  import { isLinux, isAndroid, isMobile } from './utils/platform.js';
 
   let currentVersion = '';
   let latestVersion = '';
@@ -49,7 +49,7 @@
   }
 
   async function checkForUpdates() {
-    if (isMobile) return;
+    if (isMobile || isAndroid) return;
     if (!checkForUpdatesEnabled) {
       console.log('update check disabled in settings');
       return;
