@@ -197,9 +197,14 @@ def patch_gradle() -> None:
     # Ensure minSdk >= 24 (needed for rustls-platform-verifier + MediaCodec)
     txt = re.sub(r"minSdk\s*=\s*\d+", "minSdk = 24", txt)
 
-    # Add Maven repo block directly in app/build.gradle.kts as well for Gradle resolution
+    # Add Maven repo block directly before dependencies { (never above imports/plugins!)
     if repo_url not in txt:
-        txt = f'repositories {{\n    maven {{ url = uri("{repo_url}") }}\n}}\n\n' + txt
+        assert "dependencies {" in txt, "Missing dependencies block in app/build.gradle.kts"
+        txt = txt.replace(
+            "dependencies {",
+            f'repositories {{\n    maven {{ url = uri("{repo_url}") }}\n}}\n\ndependencies {{',
+            1,
+        )
 
     dep_line = f'    implementation("org.rustls:rustls-platform-verifier:{ver}")'
     if "org.rustls:rustls-platform-verifier" not in txt:
