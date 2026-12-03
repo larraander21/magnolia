@@ -193,7 +193,7 @@ object MagnoliaBridge {
     @JvmStatic
     fun openExternalUrl(url: String) {
         val ctx: Context = activityRef?.get() ?: appContext ?: return
-        val runBlock = {
+        val runBlock: () -> Unit = {
             try {
                 val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
                     if (ctx !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -210,7 +210,7 @@ object MagnoliaBridge {
     @JvmStatic
     fun openExternalVideo(url: String, player: String, title: String) {
         val ctx: Context = activityRef?.get() ?: appContext ?: return
-        val runBlock = {
+        val runBlock: () -> Unit = {
             try {
                 val uri = Uri.parse(url)
                 val baseIntent = Intent(Intent.ACTION_VIEW).apply {
@@ -254,7 +254,7 @@ object MagnoliaBridge {
     @JvmStatic
     fun copyToClipboard(text: String) {
         val ctx = appContext ?: return
-        val runBlock = {
+        val runBlock: () -> Unit = {
             try {
                 val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                 cm?.setPrimaryClip(ClipData.newPlainText("Magnolia", text))

@@ -144,7 +144,9 @@ jobs:
           unzip -l out/magnolia-android-universal.apk | grep "\.so$"
           mkdir -p /tmp/apk_check
           unzip -oj out/magnolia-android-universal.apk "lib/arm64-v8a/libmagnolia_tauri_app_lib.so" -d /tmp/apk_check
-          nm -D /tmp/apk_check/libmagnolia_tauri_app_lib.so | grep "Java_com_chair_magnolia_MagnoliaBridge_"
+          LLVM_NM="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+          if [ ! -x "$LLVM_NM" ]; then LLVM_NM="nm"; fi
+          "$LLVM_NM" -D /tmp/apk_check/libmagnolia_tauri_app_lib.so | grep "Java_com_chair_magnolia_MagnoliaBridge_"
           ls -lh out/magnolia-android-universal.apk
 
       - uses: actions/upload-artifact@v4
