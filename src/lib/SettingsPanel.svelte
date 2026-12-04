@@ -23,6 +23,9 @@
   let playerDropdownOpen = false;
   let langDropdownOpen = false;
   let clientDropdownOpen = false;
+  let cacheDropdownOpen = false;
+  let cacheLimitMb = 256;
+  const cacheOptions = [128, 256, 512, 768, 1024];
   let settingsLoaded = false;
   // Settings owned by other surfaces (the in-player menu) that this panel must
   // carry through untouched instead of resetting them to their defaults.
@@ -79,6 +82,7 @@
       checkForUpdates = settings.check_for_updates !== undefined ? settings.check_for_updates : true;
       subtitleLanguage = settings.subtitle_language || '';
       streamingClient = settings.streaming_client || 'builtin';
+      cacheLimitMb = settings.cache_limit_mb || 256;
       console.log('loaded settings from backend:', settings);
       await loadDebridExtensions();
       // Set loaded flag after a tick to ensure reactive statements see the loaded values
@@ -110,7 +114,8 @@
         hide_recommendations: hideRecommendations,
         check_for_updates: checkForUpdates,
         subtitle_language: subtitleLanguage,
-        streaming_client: streamingClient
+        streaming_client: streamingClient,
+        cache_limit_mb: cacheLimitMb
       };
       await invoke('save_settings', { settings });
       console.log('settings saved to backend');
@@ -125,7 +130,7 @@
   // Auto-save when any setting changes (tracks the actual variables)
   $: if (settingsLoaded) {
     // This will re-run whenever externalPlayer, rememberPreferences, or showSkipPrompts change
-    externalPlayer, externalPlayerCustomPath, rememberPreferences, showSkipPrompts, autoplayNextEpisode, hideRecommendations, checkForUpdates, subtitleLanguage, streamingClient;
+    externalPlayer, externalPlayerCustomPath, rememberPreferences, showSkipPrompts, autoplayNextEpisode, hideRecommendations, checkForUpdates, subtitleLanguage, streamingClient, cacheLimitMb;
     saveSettings();
   }
 
@@ -148,6 +153,7 @@
         playerDropdownOpen = false;
         langDropdownOpen = false;
         clientDropdownOpen = false;
+        cacheDropdownOpen = false;
       }
     }
   }
@@ -157,6 +163,7 @@
     playerDropdownOpen = false;
     langDropdownOpen = false;
     clientDropdownOpen = false;
+    cacheDropdownOpen = false;
     dispatch('close');
   }
   
@@ -215,6 +222,22 @@
   function selectClient(value) {
     streamingClient = value;
     clientDropdownOpen = false;
+    cacheDropdownOpen = false;
+  }
+
+  const formatCache = (mb) => (mb >= 1024 ? `${mb / 1024} GB` : `${mb} MB`);
+
+  function toggleCacheDropdown(event) {
+    event.stopPropagation();
+    cacheDropdownOpen = !cacheDropdownOpen;
+    playerDropdownOpen = false;
+    langDropdownOpen = false;
+    clientDropdownOpen = false;
+  }
+
+  function selectCache(value) {
+    cacheLimitMb = value;
+    cacheDropdownOpen = false;
   }
 </script>
 
@@ -379,6 +402,40 @@
                 <input type="checkbox" bind:checked={checkForUpdates} />
                 <span class="toggle-slider"></span>
               </label>
+            </div>
+          </div>
+        {/if}
+
+        {#if isMobile}
+          <div class="setting-item">
+            <div class="setting-label">
+              <span>Streaming cache limit</span>
+              <span class="setting-hint">Max disk used while streaming. Applies after restarting the app.</span>
+            </div>
+            <div class="setting-control">
+              <div class="custom-dropdown">
+                <button class="dropdown-button" on:click={toggleCacheDropdown} type="button">
+                  <span>{formatCache(cacheLimitMb)}</span>
+                  <i class="ri-arrow-down-s-line dropdown-icon" class:open={cacheDropdownOpen}></i>
+                </button>
+                {#if cacheDropdownOpen}
+                  <div class="dropdown-menu">
+                    {#each cacheOptions as option}
+                      <button
+                        class="dropdown-option"
+                        class:selected={option === cacheLimitMb}
+                        on:click|stopPropagation={() => selectCache(option)}
+                        type="button"
+                      >
+                        <span>{formatCache(option)}</span>
+                        {#if option === cacheLimitMb}
+                          <i class="ri-check-line"></i>
+                        {/if}
+                      </button>
+                    {/each}
+                  </div>
+                {/if}
+              </div>
             </div>
           </div>
         {/if}

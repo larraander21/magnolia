@@ -61,10 +61,17 @@ impl Core {
     pub async fn new(data_dir: PathBuf) -> anyhow::Result<Self> {
         std::fs::create_dir_all(&data_dir)?;
 
-        let torrents = TorrentManager::new(data_dir.join("torrents"), data_dir.join("fonts")).await?;
+        let settings = SettingsManager::new(data_dir.clone());
+        let cache_limit_mb = settings.get().await.cache_limit_mb.clamp(128, 1024);
+        let torrents = TorrentManager::new(
+            data_dir.join("torrents"),
+            data_dir.join("fonts"),
+            cache_limit_mb as u64 * 1024 * 1024,
+        )
+        .await?;
 
         Ok(Self {
-            settings: SettingsManager::new(data_dir.clone()),
+            settings,
             selections: TrackingManager::new(data_dir.clone()),
             watch_history: WatchHistoryManager::new(data_dir.clone()),
             watch_progress: WatchProgressManager::new(data_dir.clone()),

@@ -38,6 +38,14 @@ pub struct Settings {
     /// tracker extension ids to search, empty for auto
     #[serde(default)]
     pub tracker_preference: Vec<String>,
+    /// max disk used by the streaming window on mobile, in MiB (128-1024).
+    /// read once at startup, so changes apply after restarting the app.
+    #[serde(default = "default_cache_limit_mb")]
+    pub cache_limit_mb: u32,
+}
+
+fn default_cache_limit_mb() -> u32 {
+    256
 }
 
 fn default_streaming_client() -> String {
@@ -69,6 +77,7 @@ impl Default for Settings {
             video_scaling: default_video_scaling(),
             streaming_client: default_streaming_client(),
             tracker_preference: Vec::new(),
+            cache_limit_mb: default_cache_limit_mb(),
         }
     }
 }
