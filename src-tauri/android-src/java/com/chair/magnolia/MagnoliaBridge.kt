@@ -11,6 +11,7 @@ import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.util.Log
 import android.view.Surface
+import android.view.View
 import android.view.WindowManager
 import android.webkit.WebView
 import androidx.core.view.ViewCompat
@@ -110,17 +111,60 @@ object MagnoliaBridge {
         syncSafeArea()
     }
 
+    private fun applySystemBarsVisibility(activity: MainActivity, hidden: Boolean) {
+        val window = activity.window ?: return
+        val decor = window.decorView
+        val controller = WindowInsetsControllerCompat(window, decor)
+        if (hidden) {
+            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) {
+                @Suppress("DEPRECATION")
+                window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+                @Suppress("DEPRECATION")
+                decor.systemUiVisibility = (
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                        or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                        or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        or View.SYSTEM_UI_FLAG_FULLSCREEN
+                )
+            }
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) {
+                @Suppress("DEPRECATION")
+                window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+                @Suppress("DEPRECATION")
+                decor.systemUiVisibility = (
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                        or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                )
+            }
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
     // Notification shade / quick settings / swipe gestures can leave the system
     // bars showing after the player went immersive: hide them again.
+    // Re-post with short delays because Android ignores hide() while the shade
+    // is still animating closed on focus return.
     @JvmStatic
     fun reapplyImmersive() {
         if (!isImmersive) return
         val activity = activityRef?.get() ?: return
         activity.runOnUiThread {
-            val controller = WindowInsetsControllerCompat(activity.window, activity.window.decorView)
-            controller.systemBarsBehavior =
-                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            controller.hide(WindowInsetsCompat.Type.systemBars())
+            if (!isImmersive) return@runOnUiThread
+            applySystemBarsVisibility(activity, true)
+            val decor = activity.window?.decorView ?: return@runOnUiThread
+            decor.postDelayed({
+                if (isImmersive) applySystemBarsVisibility(activity, true)
+            }, 150)
+            decor.postDelayed({
+                if (isImmersive) applySystemBarsVisibility(activity, true)
+            }, 500)
         }
     }
 
@@ -181,13 +225,11 @@ object MagnoliaBridge {
         isImmersive = hidden
         val activity = activityRef?.get() ?: return
         activity.runOnUiThread {
-            val controller = WindowInsetsControllerCompat(activity.window, activity.window.decorView)
+            applySystemBarsVisibility(activity, hidden)
             if (hidden) {
-                controller.systemBarsBehavior =
-                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                controller.hide(WindowInsetsCompat.Type.systemBars())
-            } else {
-                controller.show(WindowInsetsCompat.Type.systemBars())
+                activity.window.decorView.postDelayed({
+                    if (isImmersive) applySystemBarsVisibility(activity, true)
+                }, 150)
             }
             activity.window.decorView.postDelayed({ syncSafeArea() }, 180)
         }
