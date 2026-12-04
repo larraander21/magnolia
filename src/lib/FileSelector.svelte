@@ -323,8 +323,19 @@
                             class:selected={isSelected}
                             class:assigned={isAssigned}
                             class:has-preview={hasPreview}
+                            role="button"
+                            tabindex="0"
                             on:mousedown={(e) => handleFileClick(index, e)}
                             on:mouseenter={() => handleMouseEnter(index)}
+                            on:click={(e) => {
+                                // a remote's Select or the keyboard fires a click with no mouse
+                                // press before it (detail 0); real mouse clicks already went
+                                // through mousedown above
+                                if (e.detail !== 0) return;
+                                handleFileClick(index, { button: 0, preventDefault() {} });
+                                isDragging = false;
+                                dragStartIndex = null;
+                            }}
                         >
                             <div class="file-info">
                                 <div class="file-name">
