@@ -23,23 +23,41 @@ pub struct MediaFile {
     pub path: String,
 }
 
-/// position in `files` of the file holding the requested episode.
-pub fn find_episode_file(files: &[MediaFile], season: u32, episode: u32) -> Option<usize> {
-    let s = format!("{:02}", season);
-    let e = format!("{:02}", episode);
-    let exact = [format!("S{}E{}", s, e), format!("{}X{}", season, e)];
-    let upper: Vec<String> = files.iter().map(|f| f.name.to_uppercase()).collect();
+/// last path component. debrid services (TorBox) report the whole path, so a
+/// pack folder like "Show.S01.1080p/" would otherwise take part in matching.
+fn base_name(name: &str) -> &str {
+    name.rsplit(&['/', '\\'][..]).next().unwrap_or(name)
+}
 
-    if let Some(i) = upper.iter().position(|n| exact.iter().any(|p| n.contains(p.as_str()))) {
+/// position in `files` of the file holding the requested episode.
+/// compares parsed season/episode numbers instead of searching for substrings,
+/// so S01E01 never matches S01E010 and a pack never hands back another
+/// season's episode.
+pub fn find_episode_file(files: &[MediaFile], season: u32, episode: u32) -> Option<usize> {
+    // explicit SxxEyy / 1x05 in the file name
+    let explicit = |name: &str| {
+        let r = episode_regexes();
+        if let Some(c) = r.season_episode.captures(name) {
+            return Some((c[1].parse::<u32>().ok()?, c[2].parse::<u32>().ok()?));
+        }
+        let c = r.cross.captures(name)?;
+        Some((c[1].parse::<u32>().ok()?, c[2].parse::<u32>().ok()?))
+    };
+    if let Some(i) = files
+        .iter()
+        .position(|f| explicit(base_name(&f.name)) == Some((season, episode)))
+    {
         return Some(i);
     }
     // a single-file torrent can only mean one thing
     if files.len() == 1 {
         return Some(0);
     }
-    // season packs often only number the episode
-    let loose = [format!("E{}", e), format!(" {} ", e)];
-    upper.iter().position(|n| loose.iter().any(|p| n.contains(p.as_str())))
+    // season packs often only number the episode ("Episode 5", "- 05 -")
+    files.iter().position(|f| {
+        let name = base_name(&f.name);
+        explicit(name).is_none() && parse_episode_number(name, season) == Some((season, episode))
+    })
 }
 
 struct EpisodeRegexes {
@@ -112,6 +130,27 @@ mod tests {
 
         let single = vec![file(7, "Movie.2019.1080p.mkv")];
         assert_eq!(find_episode_file(&single, 0, 0), Some(0));
+    }
+
+    #[test]
+    fn pack_paths_and_lookalikes() {
+        // torbox reports the whole path
+        let files = vec![
+            file(10, "Show.S01-S02.1080p/Season 1/Show.S01E01.mkv"),
+            file(11, "Show.S01-S02.1080p/Season 1/Show.S01E010.mkv"),
+            file(12, "Show.S01-S02.1080p/Season 2/Show.S02E01.mkv"),
+        ];
+        assert_eq!(find_episode_file(&files, 1, 1), Some(0));
+        assert_eq!(find_episode_file(&files, 1, 10), Some(1));
+        assert_eq!(find_episode_file(&files, 2, 1), Some(2));
+        // season 2 episode 10 is not in the pack: no wrong-season guess
+        assert_eq!(find_episode_file(&files, 2, 10), None);
+        // 11x03 must not satisfy 1x03
+        let files = vec![file(1, "Show 11x03.mkv"), file(2, "Show 1x03.mkv")];
+        assert_eq!(find_episode_file(&files, 1, 3), Some(1));
+        // folder name with a season tag does not leak into the match
+        let files = vec![file(1, "Show.S02E05.pack/Show - 03 -.mkv"), file(2, "Show.S02E05.pack/Show - 04 -.mkv")];
+        assert_eq!(find_episode_file(&files, 1, 4), Some(1));
     }
 
     #[test]
