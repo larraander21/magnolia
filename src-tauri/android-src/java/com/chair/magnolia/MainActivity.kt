@@ -422,8 +422,16 @@ class MainActivity : TauriActivity() {
         return super.dispatchKeyEvent(event)
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            MagnoliaBridge.reapplyImmersive()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        MagnoliaBridge.reapplyImmersive()
         MagnoliaBridge.updateActivity(this)
         MagnoliaBridge.syncSafeArea()
     }

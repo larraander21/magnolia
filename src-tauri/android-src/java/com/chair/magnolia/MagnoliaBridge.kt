@@ -110,7 +110,24 @@ object MagnoliaBridge {
         syncSafeArea()
     }
 
+    // Notification shade / quick settings / swipe gestures can leave the system
+    // bars showing after the player went immersive: hide them again.
+    @JvmStatic
+    fun reapplyImmersive() {
+        if (!isImmersive) return
+        val activity = activityRef?.get() ?: return
+        activity.runOnUiThread {
+            val controller = WindowInsetsControllerCompat(activity.window, activity.window.decorView)
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
     fun applyWindowInsets(insets: WindowInsetsCompat) {
+        if (isImmersive && insets.isVisible(WindowInsetsCompat.Type.systemBars())) {
+            activityRef?.get()?.window?.decorView?.postDelayed({ reapplyImmersive() }, 2500)
+        }
         val wv = webViewRef?.get() ?: return
         val density = wv.resources.displayMetrics.density.coerceAtLeast(1f)
         val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
