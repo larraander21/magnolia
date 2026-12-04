@@ -23,6 +23,7 @@ extern int av_jni_set_java_vm(void *vm, void *log_ctx);
 #define VIDEO_MODE_GPU 0
 #define VIDEO_MODE_DIRECT 1
 #define VIDEO_MODE_SOFTWARE 2
+#define VIDEO_MODE_DIRECT_SURFACE 3 /* Direct HW+: mediacodec_embed drawn into a SurfaceView */
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static JavaVM *g_jvm = NULL;
@@ -87,7 +88,7 @@ static void bind_surface_to_mpv_locked(void) {
     }
 
     int vo_rc = 0;
-    if (g_video_mode == VIDEO_MODE_DIRECT) {
+    if (g_video_mode == VIDEO_MODE_DIRECT || g_video_mode == VIDEO_MODE_DIRECT_SURFACE) {
         mpv_set_property_string(g_mpv_ctx, "hwdec", "mediacodec");
         vo_rc = mpv_set_property_string(g_mpv_ctx, "vo", "mediacodec_embed");
         if (vo_rc < 0) {
@@ -336,7 +337,7 @@ static void call_static_void_string(const char *method_name, const char *arg) {
 }
 
 void magnolia_android_set_video_mode(int mode) {
-    if (mode < VIDEO_MODE_GPU || mode > VIDEO_MODE_SOFTWARE) {
+    if (mode < VIDEO_MODE_GPU || mode > VIDEO_MODE_DIRECT_SURFACE) {
         mode = VIDEO_MODE_GPU;
     }
     pthread_mutex_lock(&g_lock);
@@ -345,7 +346,9 @@ void magnolia_android_set_video_mode(int mode) {
         bind_surface_to_mpv_locked();
     }
     pthread_mutex_unlock(&g_lock);
-    call_static_void_bool("setDirectVideoMode", mode == VIDEO_MODE_DIRECT ? 1 : 0);
+    call_static_void_bool("setDirectVideoMode",
+        (mode == VIDEO_MODE_DIRECT || mode == VIDEO_MODE_DIRECT_SURFACE) ? 1 : 0);
+    call_static_void_bool("setSurfaceVideoMode", mode == VIDEO_MODE_DIRECT_SURFACE ? 1 : 0);
 }
 
 void magnolia_android_set_video_size(int width, int height) {
