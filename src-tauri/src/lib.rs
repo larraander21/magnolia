@@ -159,6 +159,7 @@ fn get_android_video_mode() -> String {
         match unsafe { mpv::ffi::magnolia_android_get_video_mode() } {
             1 => "direct".to_string(),
             2 => "software".to_string(),
+            3 => "direct_surface".to_string(),
             _ => "gpu".to_string(),
         }
     }
@@ -175,6 +176,7 @@ async fn set_android_video_mode(
 ) -> Result<String, String> {
     let normalized = match mode.to_lowercase().as_str() {
         "direct" | "mediacodec_embed" => "direct",
+        "direct_surface" | "surface" => "direct_surface",
         "software" | "sw" => "software",
         _ => "gpu",
     };
@@ -183,6 +185,7 @@ async fn set_android_video_mode(
         let mode_int: std::os::raw::c_int = match normalized {
             "direct" => 1,
             "software" => 2,
+            "direct_surface" => 3,
             _ => 0,
         };
         let mpv = state.mpv_player.clone();
