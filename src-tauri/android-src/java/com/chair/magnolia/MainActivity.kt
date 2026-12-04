@@ -46,10 +46,26 @@ class MainActivity : TauriActivity() {
     private var directVideoMode: Boolean = false
     private var videoWidth: Int = 0
     private var videoHeight: Int = 0
+        // Direct HW (vo=mediacodec_embed) ignores mpv's zoom/aspect options, so the Zoom & Aspect
+    // menu is applied here by resizing the TextureView instead.
+    private var directZoomMode: String = "fit"
+    private var directPanscan: Double = 0.0
+    private var directAspectOverride: Double = 0.0
+    private var directZoomPercent: Int = 100
     private var folderPickerLauncher: ActivityResultLauncher<Uri?>? = null
     private var pendingFolderCallback: ((Uri?) -> Unit)? = null
 
     inner class MagnoliaWebInterface {
+                @JavascriptInterface
+        fun setDirectScaling(mode: String, panscan: Double, aspect: Double, zoomPercent: Int) {
+            runOnUiThread {
+                directZoomMode = mode
+                directPanscan = panscan.coerceIn(0.0, 1.0)
+                directAspectOverride = if (aspect > 0.0) aspect else 0.0
+                directZoomPercent = zoomPercent.coerceIn(50, 200)
+                updateVideoLayout()
+            }
+        }
         @JavascriptInterface
         fun showKeyboard() {
             runOnUiThread {
@@ -421,15 +437,41 @@ class MainActivity : TauriActivity() {
                 targetW = FrameLayout.LayoutParams.MATCH_PARENT
                 targetH = FrameLayout.LayoutParams.MATCH_PARENT
             } else {
-                val videoAspect = videoWidth.toDouble() / videoHeight.toDouble()
+                val srcAspect =
+                    if (directAspectOverride > 0.0) directAspectOverride
+                    else videoWidth.toDouble() / videoHeight.toDouble()
                 val containerAspect = cw.toDouble() / ch.toDouble()
-                if (videoAspect > containerAspect) {
-                    targetW = cw
-                    targetH = (cw / videoAspect).toInt().coerceAtLeast(1)
+
+                // "fit" (contain) and "fill" (cover) sizes for the chosen aspect
+                val fitW: Double
+                val fitH: Double
+                val fillW: Double
+                val fillH: Double
+                if (srcAspect > containerAspect) {
+                    fitW = cw.toDouble(); fitH = cw / srcAspect
+                    fillH = ch.toDouble(); fillW = ch * srcAspect
                 } else {
-                    targetH = ch
-                    targetW = (ch * videoAspect).toInt().coerceAtLeast(1)
+                    fitH = ch.toDouble(); fitW = ch * srcAspect
+                    fillW = cw.toDouble(); fillH = cw / srcAspect
                 }
+
+                var w: Double
+                var h: Double
+                when (directZoomMode) {
+                    "stretch" -> { w = cw.toDouble(); h = ch.toDouble() }
+                    "original" -> { h = videoHeight.toDouble(); w = h * srcAspect }
+                    "fill" -> { w = fillW; h = fillH }
+                    else -> {
+                        w = fitW + (fillW - fitW) * directPanscan
+                        h = fitH + (fillH - fitH) * directPanscan
+                    }
+                }
+                if (directZoomPercent != 100) {
+                    w *= directZoomPercent / 100.0
+                    h *= directZoomPercent / 100.0
+                }
+                targetW = w.toInt().coerceAtLeast(1)
+                targetH = h.toInt().coerceAtLeast(1)
             }
 
             val cur = tv.layoutParams as? FrameLayout.LayoutParams
