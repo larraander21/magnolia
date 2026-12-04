@@ -406,7 +406,7 @@
           </div>
         {/if}
 
-        {#if isMobile}
+        {#if isMobile || isAndroid}
           <div class="setting-item">
             <div class="setting-label">
               <span>Streaming cache limit</span>
