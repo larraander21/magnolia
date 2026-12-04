@@ -137,8 +137,10 @@ function pickPreferredInitialElement(scope, candidates) {
     if (input) return input;
   }
 
-  // Prefer non-titlebar content over the fixed top header bar
+  // Never fall back to the titlebar when the page has no content yet.
+  const scopeInTitlebar = Boolean(scope?.closest?.(".titlebar"));
   const contentCandidates = candidates.filter((el) => !el.closest(".titlebar"));
+  if (contentCandidates.length === 0 && !scopeInTitlebar) return null;
   const pool = contentCandidates.length > 0 ? contentCandidates : candidates;
 
   // Prefer primary CTA buttons or media tiles inside detail / modals / player / dashboard
@@ -569,21 +571,18 @@ export function initTvNavigation() {
       syncTimer = null;
       const scope = getActiveScope();
       const active = document.activeElement;
-      const scopeChanged = scope !== lastScope;
       lastScope = scope;
 
       const { inPlayer, controlsHidden } = isVideoPlayerIdleOverlay();
       if (inPlayer && controlsHidden) {
         return;
       }
-
-      if (
-        scopeChanged ||
-        !active ||
-        active === document.body ||
-        !scope.contains(active) ||
-        !isElementVisible(active)
-      ) {
+      const activeStillValid =
+        active &&
+        active !== document.body &&
+        scope.contains(active) &&
+        isElementVisible(active);
+      if (!activeStillValid) {
         const candidates = getFocusableCandidates(scope);
         if (candidates.length > 0) {
           focusElement(pickPreferredInitialElement(scope, candidates), { instant: true });
