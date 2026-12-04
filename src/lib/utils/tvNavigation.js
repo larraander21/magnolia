@@ -137,7 +137,11 @@ function pickPreferredInitialElement(scope, candidates) {
     if (input) return input;
   }
 
-  // Never fall back to the titlebar when the page has no content yet.
+  // Prefer non-titlebar content over the fixed top header bar. If the page has no
+  // content yet (still loading), do NOT fall back to the titlebar: that parked focus
+  // on Search/Settings and made the bar look "selected all the time". The titlebar is
+  // only reachable on purpose (D-Pad Up from the first row), unless the scope itself
+  // lives inside the titlebar (search dropdown / settings panel).
   const scopeInTitlebar = Boolean(scope?.closest?.(".titlebar"));
   const contentCandidates = candidates.filter((el) => !el.closest(".titlebar"));
   if (contentCandidates.length === 0 && !scopeInTitlebar) return null;
@@ -260,6 +264,26 @@ function scoreCandidates(current, dir, pool, curRect, curCx, curCy, vw) {
   return best;
 }
 
+// Settings is a plain vertical list (label left, control right, controls of different widths),
+// so geometry-based scoring jumps between rows. Walk it in document order instead: Up/Down go
+// to the previous/next control, Left/Right only move between controls on the same row.
+function findNextInList(current, dir, candidates, curRect, curCx, curCy, vw) {
+  const list = candidates.filter((el) => el === current || !el.contains(current));
+  const idx = list.indexOf(current);
+  if (idx === -1) return null;
+
+  if (dir === "ArrowDown") return list[idx + 1] || null;
+  if (dir === "ArrowUp") return list[idx - 1] || null;
+
+  const sameRow = list.filter((el) => {
+    if (el === current) return false;
+    const r = el.getBoundingClientRect();
+    return r.top < curRect.bottom && r.bottom > curRect.top;
+  });
+  if (sameRow.length === 0) return null;
+  return scoreCandidates(current, dir, sameRow, curRect, curCx, curCy, vw);
+}
+
 function findNextFocusable(current, dir, candidates) {
   // 1. Inside a horizontal movie/show carousel, Left/Right always steps strictly along the row.
   const siblingTile = tryCarouselSibling(current, dir);
@@ -275,6 +299,11 @@ function findNextFocusable(current, dir, candidates) {
   // Inside expanded search dropdown, allow normal navigation across all candidates in scope.
   if (inExpandedSearch) {
     return scoreCandidates(current, dir, candidates, curRect, curCx, curCy, vw);
+  }
+
+  if (current.closest(".settings-panel")) {
+    const settingsPool = candidates.filter((el) => Boolean(el.closest(".settings-panel")));
+    return findNextInList(current, dir, settingsPool, curRect, curCx, curCy, vw);
   }
 
   const titlebarPool = candidates.filter((el) => Boolean(el.closest(".titlebar")));
@@ -577,6 +606,10 @@ export function initTvNavigation() {
       if (inPlayer && controlsHidden) {
         return;
       }
+
+      // Only move focus when the current element is really gone / outside the scope.
+      // A scope flicker alone (menu animating, hover class toggling) must not yank focus
+      // away from an element the user is already on.
       const activeStillValid =
         active &&
         active !== document.body &&
