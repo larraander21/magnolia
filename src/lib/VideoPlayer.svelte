@@ -2488,7 +2488,8 @@ let currentSkipSection = null;
           const width = subtitleSettingsElement.offsetWidth;
           const height = subtitleSettingsElement.offsetHeight;
           
-          subtitleSettingsX = buttonRect.left - width - 16;
+          // keep the panel inside the screen (TV viewports are narrow)
+          subtitleSettingsX = Math.max(16, Math.min(buttonRect.left - width - 16, window.innerWidth - width - 16));
           
           const minY = 20;
           const maxY = window.innerHeight - height - 20;
