@@ -471,6 +471,19 @@ function handleTvCommand(key, fromNative = false) {
   const active = document.activeElement;
   const tag = active?.tagName;
 
+  // Focused player progress bar: Left/Right seek instead of moving focus
+  if (
+    active?.classList?.contains("progress-bar") &&
+    (key === "ArrowLeft" || key === "ArrowRight")
+  ) {
+    window.dispatchEvent(
+      new CustomEvent("magnolia-tv-seek", {
+        detail: { direction: key === "ArrowLeft" ? "left" : "right" },
+      })
+    );
+    return true;
+  }
+
   // Handle range sliders (volume / subtitle size / zoom pan) with Left/Right on TV remote
   if (tag === "INPUT" && (active.getAttribute("type") || "").toLowerCase() === "range") {
     if (key === "ArrowLeft" || key === "ArrowRight") {

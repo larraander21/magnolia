@@ -2781,6 +2781,32 @@ let currentSkipSection = null;
     }
   }
  
+  // D-Pad Left/Right while the progress bar is focused (Android TV). Steps grow
+  // the longer the button is held: 10s, then 30s, then 60s.
+  let tvSeekStreak = 0;
+  let tvSeekLastAt = 0;
+  function handleTvSeek(event) {
+    if (!isFinite(currentTime) || !isFinite(duration) || duration <= 0) return;
+    const now = Date.now();
+    tvSeekStreak = now - tvSeekLastAt < 400 ? tvSeekStreak + 1 : 0;
+    tvSeekLastAt = now;
+    const step = tvSeekStreak < 4 ? 10 : tvSeekStreak < 10 ? 30 : 60;
+    const dir = event.detail?.direction === "left" ? -1 : 1;
+    const newTime = Math.min(duration, Math.max(0, currentTime + dir * step));
+    currentTime = newTime;
+    if (now - lastSeekTime >= 80) {
+      lastSeekTime = now;
+      invoke("seek_video", { seconds: newTime }).catch(() => {});
+    }
+    showShortcutIndicator(
+      dir < 0 ? "seek-backward" : "seek-forward",
+      `${dir < 0 ? "-" : "+"}${step}s`,
+      dir < 0 ? "ri-rewind-fill" : "ri-speed-fill",
+      dir * step
+    );
+    scheduleControlsHide();
+  }
+
   function handleKeyPress(event) {
     // Don't handle if user is typing in an input
     if (
@@ -3198,6 +3224,7 @@ let currentSkipSection = null;
       window.addEventListener("magnolia-android-back", handleAndroidBack);
       window.addEventListener("magnolia-media-key", handleAndroidMediaKey);
       window.addEventListener("magnolia-tv-activity", scheduleControlsHide);
+      window.addEventListener("magnolia-tv-seek", handleTvSeek);
       try {
         const savedMode = localStorage.getItem("androidVideoMode");
         if (savedMode && ANDROID_VIDEO_MODES.includes(savedMode)) {
@@ -3398,6 +3425,7 @@ let currentSkipSection = null;
       window.removeEventListener("magnolia-android-back", handleAndroidBack);
       window.removeEventListener("magnolia-media-key", handleAndroidMediaKey);
       window.removeEventListener("magnolia-tv-activity", scheduleControlsHide);
+      window.removeEventListener("magnolia-tv-seek", handleTvSeek);
     }
     clearTimeout(controlsTimeout);
     clearTimeout(indicatorTimeout);
@@ -3585,6 +3613,7 @@ let currentSkipSection = null;
     <div
       class="progress-bar"
       bind:this={progressBar}
+      tabindex={isAndroidTV ? 0 : undefined}
       class:scrubbing={isSeeking}
       on:mousedown={startDrag}
       on:mousemove={handleProgressHover}

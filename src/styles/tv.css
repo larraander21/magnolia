@@ -181,3 +181,11 @@ html.tv .toggle-switch input[type="checkbox"]:focus + .toggle-slider {
   outline-offset: 3px;
   box-shadow: 0 0 0 6px color-mix(in srgb, var(--tv-focus-color) 32%, transparent);
 }
+
+/* progress bar is focusable with the D-Pad: Left/Right seek */
+html.tv .video-player .progress-bar:focus,
+html.tv .video-player .progress-bar:focus-visible {
+  outline: 3px solid #fff;
+  outline-offset: 6px;
+  border-radius: 6px;
+}
