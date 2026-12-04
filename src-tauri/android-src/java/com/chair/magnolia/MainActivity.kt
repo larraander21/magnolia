@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.SurfaceTexture
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
@@ -262,6 +263,7 @@ class MainActivity : TauriActivity() {
             // cleanly underneath the transparent WebView with zero SurfaceFlinger hole-punch
             // glitches or Chromium white-box backdrop artifacts.
             val textureView = TextureView(this).apply {
+                setLayerPaint(Paint(Paint.FILTER_BITMAP_FLAG))
                 layoutParams = FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
                     FrameLayout.LayoutParams.MATCH_PARENT,
