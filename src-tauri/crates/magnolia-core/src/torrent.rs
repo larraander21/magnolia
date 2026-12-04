@@ -565,7 +565,7 @@ fn clear_stale_dht_state_if_port_unavailable() {
 }
 
 impl TorrentManager {
-    pub async fn new(download_dir: PathBuf, fonts_dir: PathBuf) -> Result<Self> {
+    pub async fn new(download_dir: PathBuf, fonts_dir: PathBuf, mobile_disk_budget: u64) -> Result<Self> {
         println!("initializing TorrentManager with download_dir: {:?}", download_dir);
         
         if let Err(e) = std::fs::create_dir_all(&download_dir) {
@@ -588,7 +588,7 @@ impl TorrentManager {
 
         let streaming_disk_budget: Option<u64> =
             if cfg!(any(target_os = "android", target_os = "ios")) {
-                Some(256 * 1024 * 1024)
+                Some(mobile_disk_budget)
             } else {
                 None
             };
