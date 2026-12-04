@@ -182,6 +182,11 @@ object MagnoliaBridge {
     }
 
     @JvmStatic
+    fun setSurfaceVideoMode(surface: Boolean) {
+        activityRef?.get()?.updateVideoLayout(surfaceModeArg = surface)
+    }
+
+    @JvmStatic
     fun setVideoSize(width: Int, height: Int) {
         activityRef?.get()?.updateVideoLayout(width = width, height = height)
     }
