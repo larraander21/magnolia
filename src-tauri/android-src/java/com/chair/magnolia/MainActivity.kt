@@ -50,6 +50,8 @@ class MainActivity : TauriActivity() {
     private var activeWebView: WebView? = null
     private var isTvDevice: Boolean = false
     private var directVideoMode: Boolean = false
+    // "Direct HW+": draw the Direct HW video into a SurfaceView on any device
+    private var surfaceMode: Boolean = false
     private var videoWidth: Int = 0
     private var videoHeight: Int = 0
         // Direct HW (vo=mediacodec_embed) ignores mpv's zoom/aspect options, so the Zoom & Aspect
@@ -473,7 +475,7 @@ class MainActivity : TauriActivity() {
     private fun syncVideoSurface() {
         val tv = mpvTextureView ?: return
         val sv = mpvSurfaceView ?: return
-        val want = isTvDevice && directVideoMode
+        val want = directVideoMode && (isTvDevice || surfaceMode)
         if (want == surfaceViewActive) return
         if (want) {
             surfaceViewActive = true
@@ -490,9 +492,10 @@ class MainActivity : TauriActivity() {
         }
     }
 
-    fun updateVideoLayout(directMode: Boolean? = null, width: Int? = null, height: Int? = null) {
+    fun updateVideoLayout(directMode: Boolean? = null, width: Int? = null, height: Int? = null, surfaceModeArg: Boolean? = null) {
         runOnUiThread {
             if (directMode != null) directVideoMode = directMode
+            if (surfaceModeArg != null) surfaceMode = surfaceModeArg
             if (width != null) videoWidth = width
             if (height != null) videoHeight = height
             syncVideoSurface()
