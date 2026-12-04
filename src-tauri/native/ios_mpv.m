@@ -411,13 +411,21 @@ static UIViewController *findRootViewController(void) {
 
 static UIEdgeInsets currentHardwareSafeAreaInsets(void) {
     UIWindow *win = findActiveWindow();
+    UIEdgeInsets insets = UIEdgeInsetsZero;
     if (win) {
-        return win.safeAreaInsets;
+        insets = win.safeAreaInsets;
+    } else if (g_host_view) {
+        insets = g_host_view.safeAreaInsets;
     }
-    if (g_host_view) {
-        return g_host_view.safeAreaInsets;
+    // iPads (home button / windowed) report top = 0 even though the status
+    // bar is drawn over the content; fall back to the status bar height.
+    if (insets.top < 1.0 && !g_status_bar_hidden && win) {
+        CGFloat sb = win.windowScene.statusBarManager.statusBarFrame.size.height;
+        if (sb > 0) {
+            insets.top = sb;
+        }
     }
-    return UIEdgeInsetsZero;
+    return insets;
 }
 
 static void applySafeAreaToWebView(WKWebView *webView, UIEdgeInsets insets) {
