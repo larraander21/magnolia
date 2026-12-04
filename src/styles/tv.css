@@ -158,3 +158,26 @@ html.tv .video-player .player-menu .speed-item {
 html.tv .window-controls {
   display: none !important;
 }
+
+/* Toggle switches: main.css hides the real checkbox (opacity 0, 0x0) and the D-Pad engine
+   skips anything invisible, so every toggle below the dropdowns in Settings was unreachable.
+   Stretch the checkbox over the switch (nearly transparent) so it is focusable, and draw the
+   focus ring on the visible slider instead. */
+html.tv .toggle-switch input[type="checkbox"] {
+  position: absolute !important;
+  inset: 0;
+  width: 100% !important;
+  height: 100% !important;
+  margin: 0;
+  opacity: 0.01 !important;
+  z-index: 1;
+  cursor: pointer;
+  outline: none !important;
+  box-shadow: none !important;
+}
+
+html.tv .toggle-switch input[type="checkbox"]:focus + .toggle-slider {
+  outline: 3px solid var(--tv-focus-color);
+  outline-offset: 3px;
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--tv-focus-color) 32%, transparent);
+}
