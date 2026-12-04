@@ -2270,7 +2270,7 @@ let currentSkipSection = null;
  
     // Direct HW (mediacodec_embed) bypasses mpv's scaler, so mpv ignores the options below;
     // apply zoom/aspect natively on the Android video view instead.
-    if (isAndroid && androidVideoMode === "direct") {
+    if (isAndroid && (androidVideoMode === "direct" || androidVideoMode === "direct_surface")) {
       let aspectNum = 0;
       if (videoAspectRatio !== "auto") {
         const [a, b] = String(videoAspectRatio).split(":").map(Number);
@@ -2542,10 +2542,11 @@ let currentSkipSection = null;
     }
   }
  
-  const ANDROID_VIDEO_MODES = ["gpu", "direct", "software"];
+  const ANDROID_VIDEO_MODES = ["gpu", "direct", "direct_surface", "software"];
   const ANDROID_VIDEO_MODE_LABELS = {
     gpu: "GPU",
     direct: "Direct HW",
+    direct_surface: "Direct HW+",
     software: "Safe SW",
   };
   let androidVideoMode = "gpu";
@@ -3429,7 +3430,7 @@ let currentSkipSection = null;
     on:click={handleVideoSurfaceClick}
   ></div>
  
-  {#if isAndroid && androidVideoMode === "direct" && androidOverlaySubText}
+  {#if isAndroid && (androidVideoMode === "direct" || androidVideoMode === "direct_surface") && androidOverlaySubText}
     <div
       class="android-direct-subtitles"
       style="color: {subtitleSettings?.color || '#ffffff'}; font-size: {Math.max(15, Math.min(40, Math.round((subtitleSettings?.fontSize || 42) * 0.5)))}px;"
