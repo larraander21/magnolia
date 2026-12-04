@@ -7,7 +7,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
-import android.graphics.Paint
 import android.graphics.SurfaceTexture
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
@@ -17,6 +16,8 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
@@ -42,6 +43,10 @@ class MainActivity : TauriActivity() {
     private var mpvContainer: FrameLayout? = null
     private var mpvTextureView: TextureView? = null
     private var mpvSurface: Surface? = null
+    // Direct HW on Android TV draws into a SurfaceView (the system compositor scales it,
+    // much sharper than a TextureView when zooming). Everything else keeps the TextureView.
+    private var mpvSurfaceView: SurfaceView? = null
+    private var surfaceViewActive: Boolean = false
     private var activeWebView: WebView? = null
     private var isTvDevice: Boolean = false
     private var directVideoMode: Boolean = false
@@ -161,6 +166,28 @@ class MainActivity : TauriActivity() {
         }
     }
 
+    private val surfaceViewCallback = object : SurfaceHolder.Callback {
+        override fun surfaceCreated(holder: SurfaceHolder) {
+            if (!surfaceViewActive) return
+            val f = holder.surfaceFrame
+            MagnoliaBridge.nativeAttachSurface(holder.surface, f.width(), f.height())
+        }
+
+        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+            if (surfaceViewActive && width > 0 && height > 0) {
+                MagnoliaBridge.nativeResizeSurface(width, height)
+            }
+        }
+
+        override fun surfaceDestroyed(holder: SurfaceHolder) {
+            // only when the app goes away while Direct HW is showing; leaving the mode
+            // clears surfaceViewActive first and re-attaches the TextureView surface
+            if (surfaceViewActive) {
+                MagnoliaBridge.nativeDetachSurface()
+            }
+        }
+    }
+
     private val textureListener = object : TextureView.SurfaceTextureListener {
         override fun onSurfaceTextureAvailable(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
             if (width > 0 && height > 0) {
@@ -169,7 +196,9 @@ class MainActivity : TauriActivity() {
             val oldSurface = mpvSurface
             val newSurface = Surface(surfaceTexture)
             mpvSurface = newSurface
-            MagnoliaBridge.nativeAttachSurface(newSurface, width, height)
+            if (!surfaceViewActive) {
+                MagnoliaBridge.nativeAttachSurface(newSurface, width, height)
+            }
             oldSurface?.release()
         }
 
@@ -177,11 +206,15 @@ class MainActivity : TauriActivity() {
             if (width > 0 && height > 0) {
                 surfaceTexture.setDefaultBufferSize(width, height)
             }
-            MagnoliaBridge.nativeResizeSurface(width, height)
+            if (!surfaceViewActive) {
+                MagnoliaBridge.nativeResizeSurface(width, height)
+            }
         }
 
         override fun onSurfaceTextureDestroyed(surfaceTexture: SurfaceTexture): Boolean {
-            MagnoliaBridge.nativeDetachSurface()
+            if (!surfaceViewActive) {
+                MagnoliaBridge.nativeDetachSurface()
+            }
             mpvSurface?.release()
             mpvSurface = null
             return true
@@ -263,7 +296,6 @@ class MainActivity : TauriActivity() {
             // cleanly underneath the transparent WebView with zero SurfaceFlinger hole-punch
             // glitches or Chromium white-box backdrop artifacts.
             val textureView = TextureView(this).apply {
-                setLayerPaint(Paint(Paint.FILTER_BITMAP_FLAG))
                 layoutParams = FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
                     FrameLayout.LayoutParams.MATCH_PARENT,
@@ -277,12 +309,27 @@ class MainActivity : TauriActivity() {
             }
             mpvTextureView = textureView
 
+            val surfaceView = SurfaceView(this).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    Gravity.CENTER
+                )
+                visibility = View.GONE
+                isFocusable = false
+                isFocusableInTouchMode = false
+                isClickable = false
+                holder.addCallback(surfaceViewCallback)
+            }
+            mpvSurfaceView = surfaceView
+
             view.setBackgroundColor(Color.TRANSPARENT)
             view.overScrollMode = View.OVER_SCROLL_NEVER
             view.isFocusable = true
             view.isFocusableInTouchMode = true
 
             container.addView(textureView)
+            container.addView(surfaceView)
             container.addView(
                 view,
                 FrameLayout.LayoutParams(
@@ -422,11 +469,33 @@ class MainActivity : TauriActivity() {
         return false
     }
 
+    // Direct HW on a TV uses the SurfaceView; every other case uses the TextureView.
+    private fun syncVideoSurface() {
+        val tv = mpvTextureView ?: return
+        val sv = mpvSurfaceView ?: return
+        val want = isTvDevice && directVideoMode
+        if (want == surfaceViewActive) return
+        if (want) {
+            surfaceViewActive = true
+            sv.visibility = View.VISIBLE // surfaceCreated hands the new surface to mpv
+            tv.visibility = View.INVISIBLE
+        } else {
+            surfaceViewActive = false
+            val s = mpvSurface
+            if (s != null && s.isValid) {
+                MagnoliaBridge.nativeAttachSurface(s, tv.width, tv.height)
+            }
+            tv.visibility = View.VISIBLE
+            sv.visibility = View.GONE
+        }
+    }
+
     fun updateVideoLayout(directMode: Boolean? = null, width: Int? = null, height: Int? = null) {
         runOnUiThread {
             if (directMode != null) directVideoMode = directMode
             if (width != null) videoWidth = width
             if (height != null) videoHeight = height
+            syncVideoSurface()
 
             val tv = mpvTextureView ?: return@runOnUiThread
             val container = mpvContainer ?: return@runOnUiThread
@@ -476,9 +545,11 @@ class MainActivity : TauriActivity() {
                 targetH = h.toInt().coerceAtLeast(1)
             }
 
-            val cur = tv.layoutParams as? FrameLayout.LayoutParams
-            if (cur == null || cur.width != targetW || cur.height != targetH || cur.gravity != Gravity.CENTER) {
-                tv.layoutParams = FrameLayout.LayoutParams(targetW, targetH, Gravity.CENTER)
+            for (v in listOfNotNull<View>(tv, mpvSurfaceView)) {
+                val cur = v.layoutParams as? FrameLayout.LayoutParams
+                if (cur == null || cur.width != targetW || cur.height != targetH || cur.gravity != Gravity.CENTER) {
+                    v.layoutParams = FrameLayout.LayoutParams(targetW, targetH, Gravity.CENTER)
+                }
             }
         }
     }
