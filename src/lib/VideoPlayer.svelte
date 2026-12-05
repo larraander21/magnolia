@@ -10,11 +10,12 @@
   import { watchProgressStore } from "./stores/watchProgressStore.js";
 import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTVExternalIds } from "./tmdb.js";
   import { randomSubtitlePreviewBackground } from "./subtitlePreviewBackgrounds.js";
-  import { isWindows, isMacOS, isLinux, isIOS, isMobile, normalizeDialogPath } from "./utils/platform.js";
-
+  import { isWindows, isMacOS, isLinux, isIOS, isAndroid, isAndroidTV, isMobile, normalizeDialogPath } from "./utils/platform.js";
+  import { parseSubtitleCues, findActiveCueText } from "./utils/subtitleParser.js";
+ 
   import { createEventDispatcher } from "svelte";
   import { fade, fly } from "svelte/transition";
-
+ 
   export let src = "";
   export let metadata = null;
   export let title = "";
@@ -24,12 +25,12 @@ import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTV
   export let initialTimestamp = 0;
   
   let videoMetadata = null;
-
+ 
   export let mediaId = null;
   export let mediaType = null;
   export let seasonNum = null;
   export let episodeNum = null;
-
+ 
   let loading = true;
   let loadingPhase = "initializing";
   let loadingStatus = {
@@ -42,9 +43,9 @@ import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTV
     phaseProgress: 0,
   };
   let pollInterval;
-
+ 
   const dispatch = createEventDispatcher();
-
+ 
   const SEEK_TIME_SHORT = 5;
   const SEEK_TIME_LONG = 10;
   const VOLUME_STEP_SMALL = 0.1;
@@ -58,7 +59,7 @@ import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTV
   const PIP_MARGIN = 24;
   const WINDOW_MIN_WIDTH = 1000;
   const WINDOW_MIN_HEIGHT = 700;
-
+ 
   // mpv container (no videoElement)
   let mpvContainer;
   let playing = false;
@@ -111,6 +112,12 @@ import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTV
   let pipAlwaysOnTop = true;
   let preWindowState = null;
   let showControls = true;
+  // Like VLC (it re-hides the system bars on every overlay change): whenever the controls
+  // appear or disappear, ask Android to hide the status/navigation bars again, so a tap that
+  // brought them back never leaves them stuck on screen.
+  $: if (isAndroid && typeof showControls === "boolean") {
+    invoke("set_status_bar_hidden", { hidden: true }).catch(() => {});
+  }
   let justSeeked = false;
   let showBufferingIndicator = false;
   // mpv reports a stall right away, but a seek inside the cache resolves within a frame or
@@ -122,9 +129,9 @@ import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTV
   let isDragging = false;
   let progressBar;
   let videoContainer;
-
+ 
   let mpvUnlisteners = [];
-
+ 
   let showAudioMenu = false;
   let showSubtitleMenu = false;
   let showChaptersMenu = false;
@@ -147,7 +154,7 @@ import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTV
   let subtitleSettingsElement = null;
   let subtitleSettingsX = 0;
   let subtitleSettingsY = 0;
-
+ 
   $: zoomSummaryLabel = (() => {
     if (videoAspectRatio !== "auto") return videoAspectRatio;
     if (videoZoomPercent !== 100) return `${videoZoomPercent}%`;
@@ -172,9 +179,9 @@ import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTV
   };
   
   let subtitleSettings = { ...defaultSubtitleSettings };
-
+ 
   let selectedSubtitleLanguage = null;
-
+ 
   let playerMenuElement = null;
   let audioSubmenuElement = null;
   let subtitleSubmenuElement = null;
@@ -188,6 +195,8 @@ import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTV
   let chapters = [];
   let externalSubtitles = [];
   let localSubtitlePath = null;
+  let loadedFileSubtitles = [];
+  let vlcUsingOverlaySub = false;
   // source url -> file loaded into mpv, so a loaded sub shows as its menu entry instead of a new track
   let subtitleFiles = new Map();
   let addedSubTracks = [];
@@ -250,7 +259,7 @@ import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTV
       }
     }
   }
-
+ 
   // mpv color strings are #AARRGGBB — the alpha byte comes FIRST. (The old
   // code appended it, which rotated the channels: red came out blue.)
   function mpvColor(hex, alpha = 1) {
@@ -260,7 +269,7 @@ import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTV
       .toUpperCase();
     return `#${a}${hex.replace(/^#/, '')}`;
   }
-
+ 
   // mpv scales sub-font-size linearly with window height (relative to 720p).
   // On mobile, portrait height is >2x landscape height, making subtitles tiny
   // in landscape and huge in portrait. Compensate using min(W, H) / H so
@@ -278,8 +287,14 @@ import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTV
     const marginY = Math.max(8, Math.round(s.windowMargin * ratio));
     return { fontSize, marginY };
   }
-
+ 
   async function applyAllSubtitleSettingsToMpv() {
+    if (isVlcMode()) {
+      try {
+        window.MagnoliaAndroid?.vlcSetSubtitleSettings?.(JSON.stringify(subtitleSettings));
+      } catch {}
+      return;
+    }
     const s = subtitleSettings;
     const { fontSize, marginY } = computeEffectiveSubtitleMetrics(s);
     const cmds = [
@@ -305,7 +320,7 @@ import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTV
       await invoke("mpv_set_option_string", { name, value }).catch(() => {});
     }
   }
-
+ 
   function hexToRgba(hex, alpha) {
     const h = hex.replace('#', '');
     const r = parseInt(h.slice(0, 2), 16);
@@ -313,7 +328,7 @@ import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTV
     const b = parseInt(h.slice(4, 6), 16);
     return `rgba(${r}, ${g}, ${b}, ${alpha})`;
   }
-
+ 
   // Approximate libass's outline with stacked text-shadows for the settings
   // preview (CSS has no real text outline).
   function buildPreviewTextShadow(s) {
@@ -331,15 +346,15 @@ import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTV
     }
     return parts.length ? parts.join(', ') : 'none';
   }
-
+ 
   $: previewTextShadow = buildPreviewTextShadow(subtitleSettings);
   $: previewFontFamily =
     subtitleSettings.font === 'Geist'
       ? "'Geist Sans', sans-serif"
       : 'Helvetica, Arial, sans-serif';
-
+ 
   const fileName = (path) => (path || '').split(/[\\/]/).pop();
-
+ 
   // the menu entry (local pack or online sub) an mpv track was loaded from, if any
   function subtitleSourceUrl(track) {
     if (!track?.external || !track.external_filename) return null;
@@ -349,18 +364,38 @@ import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTV
     }
     return null;
   }
+ 
+  function displaySubtitleFileName(path) {
+    let raw = String(path || "");
+    try { raw = decodeURIComponent(raw); } catch {}
+    raw = raw.split("?")[0];
+    const name = raw.split(/[\/]/).pop() || "Subtitle file";
+    return name;
+  }
 
-  // menu order is embedded tracks, then the local pack, then online subs
-  function externalTrackIndex(i) {
+  function subtitleFileBadge(path) {
+    const clean = displaySubtitleFileName(path);
+    const m = clean.match(/\.([a-z0-9]{2,5})$/i);
+    return m ? m[1].toUpperCase() : "FILE";
+  }
+
+  // menu order is embedded tracks, then the local pack, then loaded files, then online subs
+  function fileTrackIndex(i) {
     return (videoMetadata?.subtitle_tracks?.length || 0) + (localSubtitlePath ? 1 : 0) + i;
   }
 
+  function externalTrackIndex(i) {
+    return (videoMetadata?.subtitle_tracks?.length || 0) + (localSubtitlePath ? 1 : 0) + loadedFileSubtitles.length + i;
+  }
+ 
   function menuIndexForSource(url) {
     if (url === localSubtitlePath) return videoMetadata?.subtitle_tracks?.length || 0;
+    const fileIdx = loadedFileSubtitles.findIndex(s => s.url === url);
+    if (fileIdx >= 0) return fileTrackIndex(fileIdx);
     const i = externalSubtitles.findIndex(s => s.url === url);
     return i >= 0 ? externalTrackIndex(i) : -1;
   }
-
+ 
   async function applySubtitleLangPreference(lang) {
     if (loadingSubtitle) return;
     const match = externalSubtitles.find(s =>
@@ -373,7 +408,7 @@ import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTV
     if (selectedSubtitleTrack === idx) return;
     await selectSubtitle(match, idx);
   }
-
+ 
   async function restoreAudioTrack(prefs) {
     const tracks = videoMetadata?.audio_tracks || [];
     let id = prefs?.audio_track_id ?? null;
@@ -386,14 +421,18 @@ import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTV
       }
     }
     if (id == null || tracks.find(t => t.id === id)?.selected) return;
+    if (isVlcMode()) {
+      window.MagnoliaAndroid?.vlcSetAudioTrack?.(Number(id));
+      return;
+    }
     await invoke("mpv_run_command", { args: ["set", "aid", String(id)] }).catch(() => {});
   }
-
+ 
   async function loadTrackPreferences() {
     if (!magnetLink) return;
     try {
       const prefs = await invoke('get_track_preference', { magnetLink });
-
+ 
       // Determine language to restore: prefer per-torrent, fall back to last-used or global setting
       let langToRestore = prefs?.subtitle_language || null;
       if (!langToRestore && !prefs?.subtitle_track_id) {
@@ -405,19 +444,27 @@ import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTV
           } catch (e) { /* ignore */ }
         }
       }
-
+ 
       await restoreAudioTrack(prefs);
-
+ 
       if (prefs) {
         if (prefs.subtitle_track_id != null && prefs.subtitle_track_id > 0) {
-          await invoke("mpv_run_command", { args: ["set", "sid", String(prefs.subtitle_track_id)] }).catch(() => {});
+          if (isVlcMode()) {
+            window.MagnoliaAndroid?.vlcSetSubtitleTrack?.(Number(prefs.subtitle_track_id));
+          } else {
+            await invoke("mpv_run_command", { args: ["set", "sid", String(prefs.subtitle_track_id)] }).catch(() => {});
+          }
         }
         if (prefs.subtitle_offset != null) {
           subtitleOffset = prefs.subtitle_offset;
-          await invoke("mpv_set_option_string", { name: "sub-delay", value: String(subtitleOffset) }).catch(() => {});
+          if (isVlcMode()) {
+            window.MagnoliaAndroid?.vlcSetSubtitleDelay?.(subtitleOffset);
+          } else {
+            await invoke("mpv_set_option_string", { name: "sub-delay", value: String(subtitleOffset) }).catch(() => {});
+          }
         }
       }
-
+ 
       if (langToRestore && externalSubtitles.length > 0) {
         await applySubtitleLangPreference(langToRestore);
       }
@@ -425,7 +472,7 @@ import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTV
       console.error('[track prefs] error loading preferences:', error);
     }
   }
-
+ 
   async function saveTrackPreferences() {
     if (!magnetLink) return;
     try {
@@ -457,13 +504,13 @@ import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTV
       console.error('[track prefs] error saving preferences:', error);
     }
   }
-
+ 
   let isSeeking = false;
   let seekPreviewTime = 0;
   let seekTimeout;
   let hoverTime = null;
   let hoverX = 0;
-
+ 
   // Visual indicators for shortcuts
   let showIndicator = false;
   let indicatorType = ""; // 'seek-forward', 'seek-backward', 'volume', 'play', 'pause', 'fullscreen', 'mute', 'unmute'
@@ -482,7 +529,7 @@ import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTV
   let hasAddedToHistory = false;
   let hasSeekedToInitial = false;
   let skipSectionCheckInterval = null;
-
+ 
 let currentSkipSection = null;
   let showSkipButton = false;
   let skipButtonTimeout = null;
@@ -491,7 +538,7 @@ let currentSkipSection = null;
   let skipTimerActive = false;
   let skipAnimationKey = 0;
   let showNextEpisodeButton = false;
-
+ 
   // Episode picker panel
   let showEpisodesPanel = false;
   let episodesPanelSeason = null;
@@ -499,14 +546,14 @@ let currentSkipSection = null;
   let loadingEpisodesPanel = false;
   // split anime episodes that play from one file, by `${season}-${episode}` of each part
   let episodeGroups = {};
-
+ 
   // Episode name for player header
   let episodeName = null;
-
+ 
   // Seek/volume throttle to avoid IPC flooding when holding arrow keys
   let lastSeekTime = 0;
   let lastVolumeTime = 0;
-
+ 
   $: hasNextEpisode = (() => {
     if (!metadata || !metadata.seasons || seasonNum === null || episodeNum === null) return false;
     
@@ -521,7 +568,7 @@ let currentSkipSection = null;
     const nextSeason = metadata.seasons.find(s => s.season_number === seasonNum + 1);
     return !!nextSeason;
   })();
-
+ 
   // Fetch full TV metadata (including seasons) if playing from a source that
   // only provides a basic TMDB item (e.g. home page carousel)
   $: if (mediaType === 'tv' && mediaId && !metadata?.seasons) {
@@ -530,15 +577,19 @@ let currentSkipSection = null;
       if (details?.seasons) metadata = { ...metadata, ...details };
     }).catch(() => {});
   }
-
+ 
   $: seekChapter = chapters
     .filter((ch) => ch.start_time <= seekPreviewTime)
     .sort((a, b) => b.start_time - a.start_time)[0];
-
-  // Sync mpv volume/mute when changed
-  $: invoke("mpv_set_option_string", { name: "volume", value: String(Math.round(volume * 100)) }).catch(() => {});
-  $: invoke("mpv_set_option_string", { name: "mute", value: muted ? "yes" : "no" }).catch(() => {});
-
+ 
+  // Sync mpv / libVLC volume & mute when changed
+  $: if (useVlc) {
+    try { window.MagnoliaAndroid?.vlcSetVolume?.(muted ? 0 : Math.round(volume * 100)); } catch {}
+  } else {
+    invoke("mpv_set_option_string", { name: "volume", value: String(Math.round(volume * 100)) }).catch(() => {});
+    invoke("mpv_set_option_string", { name: "mute", value: muted ? "yes" : "no" }).catch(() => {});
+  }
+ 
   // "auto-safe" is mpv's default: only use the layout the output device
   // reports as safe. Setting this reinitialises the audio chain, so the
   // toggle applies to the current file as well as later ones.
@@ -546,20 +597,29 @@ let currentSkipSection = null;
     name: "audio-channels",
     value: forceStereoAudio ? "stereo" : "auto-safe",
   }).catch(() => {});
-
+ 
   async function refreshRendererInfo() {
-    rendererInfo = await invoke("video_renderer_info").catch(() => null);
+    const info = await invoke("video_renderer_info").catch(() => null);
+    if (isVlcMode()) {
+      rendererInfo = {
+        renderer: "VLC (libVLC)",
+        gpu: info?.gpu ?? null,
+        hwdec: "MediaCodec / Auto",
+      };
+      return;
+    }
+    rendererInfo = info;
   }
-
+ 
   // the decoder can change per file, so refresh while the panel is visible
-  $: if (isLinux && showStatsSubmenu && !rendererInterval) {
+  $: if ((isLinux || isAndroid) && showStatsSubmenu && !rendererInterval) {
     refreshRendererInfo();
     rendererInterval = setInterval(refreshRendererInfo, 2000);
   } else if (!showStatsSubmenu && rendererInterval) {
     clearInterval(rendererInterval);
     rendererInterval = null;
   }
-
+ 
   $: if (scalingMode) {
     const opts = SCALING_OPTIONS[videoScaling] ?? SCALING_OPTIONS.balanced;
     const names = scalingMode === "gpu"
@@ -569,7 +629,7 @@ let currentSkipSection = null;
       invoke("mpv_set_option_string", { name, value }).catch(() => {});
     }
   }
-
+ 
   // Fetch external subtitles when media info is available
   $: {
     if (mediaId && mediaType) {
@@ -579,7 +639,7 @@ let currentSkipSection = null;
       }
     }
   }
-
+ 
   // Check for a local subtitle pack for this episode
   $: {
     if (mediaId && mediaType === "tv" && seasonNum != null && episodeNum != null) {
@@ -594,7 +654,7 @@ let currentSkipSection = null;
       localSubtitlePath = null;
     }
   }
-
+ 
   async function fetchEpisodeName() {
     if (!mediaId || seasonNum == null || episodeNum == null) return;
     try {
@@ -605,9 +665,9 @@ let currentSkipSection = null;
       // non-critical, ignore
     }
   }
-
+ 
   let imdbIdCache = { key: null, id: null };
-
+ 
   // subtitle extensions get the movie's or show's imdb id, looked up once per title
   async function getImdbId() {
     const key = `${mediaType}-${mediaId}`;
@@ -622,13 +682,13 @@ let currentSkipSection = null;
     imdbIdCache = { key, id };
     return id;
   }
-
+ 
   async function loadExternalSubtitles(fetchKey) {
     if (loadingExternalSubs) return;
     loadingExternalSubs = true;
     lastSubtitleFetchKey = fetchKey;
     extensionSubsFetched = false;
-
+ 
     let subs = [];
     try {
       subs = await invoke('fetch_subtitles', {
@@ -640,7 +700,7 @@ let currentSkipSection = null;
     } catch (error) {
       console.error("failed to load external subtitles:", error);
     }
-
+ 
     // Auto-fetch subtitle extensions run alongside the built-in source
     try {
       const extSubs = await invoke('fetch_extension_subtitles', {
@@ -655,7 +715,7 @@ let currentSkipSection = null;
     } catch (error) {
       console.error("failed to load extension subtitles:", error);
     }
-
+ 
     try {
       // Sort subtitles alphabetically by language
       subs.sort((a, b) => {
@@ -663,10 +723,10 @@ let currentSkipSection = null;
         const langB = (b.language || "").toLowerCase();
         return langA.localeCompare(langB);
       });
-
+ 
       externalSubtitles = subs;
       console.log("loaded external subtitles:", externalSubtitles.length);
-
+ 
       // Try to apply subtitle preference if external subs were loaded
       if (subs.length > 0 && magnetLink) {
         setTimeout(() => loadTrackPreferences(), 100);
@@ -675,12 +735,12 @@ let currentSkipSection = null;
       loadingExternalSubs = false;
     }
   }
-
+ 
   // Subtitle extensions that require a manual "Fetch Subtitles" trigger
   let manualSubtitleExtensions = [];
   let fetchingExtensionSubs = false;
   let extensionSubsFetched = false;
-
+ 
   async function loadManualSubtitleExtensions() {
     try {
       const exts = await invoke('list_extensions');
@@ -692,7 +752,7 @@ let currentSkipSection = null;
     }
   }
   loadManualSubtitleExtensions();
-
+ 
   async function fetchExtensionSubtitles() {
     if (fetchingExtensionSubs) return;
     fetchingExtensionSubs = true;
@@ -721,16 +781,32 @@ let currentSkipSection = null;
       fetchingExtensionSubs = false;
     }
   }
+ 
+  async function playerSeek(seconds) {
+    if (isVlcMode()) {
+      try { window.MagnoliaAndroid?.vlcSeek?.(seconds); } catch {}
+      return;
+    }
+    await invoke("seek_video", { seconds }).catch(e => console.error("seek_video failed:", e));
+  }
 
   async function togglePlay() {
+    if (isVlcMode()) {
+      try { window.MagnoliaAndroid?.vlcTogglePlay?.(); } catch {}
+      return;
+    }
     await invoke("cycle_pause").catch(e => console.error("cycle_pause failed:", e));
   }
-
+ 
   async function setSpeed(rate) {
     playbackRate = rate;
+    if (isVlcMode()) {
+      try { window.MagnoliaAndroid?.vlcSetRate?.(rate); } catch {}
+      return;
+    }
     await invoke("mpv_set_option_string", { name: "speed", value: String(rate) }).catch(() => {});
   }
-
+ 
   // the debrid extension chosen as streaming client, or null for the built-in
   // torrent pipeline (also when the chosen extension is missing or disabled)
   async function resolveStreamingClient() {
@@ -741,7 +817,7 @@ let currentSkipSection = null;
       return null;
     }
   }
-
+ 
   // Stream a magnet through a debrid extension instead of the local torrent
   // pipeline: resolve a remote HTTP URL and hand it straight to mpv. The file
   // was already chosen by Magnolia's selection (fileIndex is the debrid file
@@ -751,7 +827,7 @@ let currentSkipSection = null;
     loadingPhase = "initializing";
     loadingStatus.status = `Resolving via ${debridExt.manifest.debrid_name || debridExt.manifest.name}...`;
     loadingStatus.phaseProgress = 30;
-
+ 
     try {
       const url = await invoke("resolve_debrid_stream", {
         extId: debridExt.id,
@@ -775,7 +851,7 @@ let currentSkipSection = null;
       loadingPhase = "error";
     }
   }
-
+ 
   // how far into the file playback resumes (0 to 1), from the duration saved with the
   // watch progress. lets the backend fetch that part of the file before mpv asks for it
   function resumeFraction() {
@@ -788,15 +864,34 @@ let currentSkipSection = null;
     const fraction = initialTimestamp / saved.duration;
     return fraction > 0 && fraction < 1 ? fraction : null;
   }
-
+ 
   // mpv opens directly at the resume point, so nothing from the start of the file is
   // fetched or decoded first
   async function loadIntoPlayer(path) {
     const resumePosition = initialTimestamp > 0 && !hasSeekedToInitial ? initialTimestamp : null;
     if (resumePosition !== null) hasSeekedToInitial = true;
+    if (isVlcMode()) {
+      chapters = [];
+      loadedFileSubtitles = [];
+      vlcUsingOverlaySub = false;
+      loadingStatus.status = "Starting VLC...";
+      await stopMpvBriefly();
+      await applyAllSubtitleSettingsToMpv();
+      if (!window.MagnoliaAndroid?.vlcLoad) {
+        loadingStatus.status = "VLC bridge unavailable in this build.";
+        loadingPhase = "error";
+        return;
+      }
+      window.MagnoliaAndroid.vlcLoad(path, resumePosition ?? 0);
+      applyVideoZoomToMpv();
+      return;
+    }
+    if (isAndroid) {
+      try { window.MagnoliaAndroid?.vlcSetActive?.(false); } catch {}
+    }
     await invoke("load_file", { path, resumePosition });
   }
-
+ 
   async function startStreamProcess() {
     if (handleId === null || fileIndex === null) {
       // No torrent handle, but a debrid client may still resolve a bare magnet.
@@ -808,21 +903,21 @@ let currentSkipSection = null;
       }
       return;
     }
-
+ 
     const debridExt = await resolveStreamingClient();
     if (debridExt) {
       await startDebridStream(debridExt);
       return;
     }
-
+ 
     const numericHandle = Number(handleId);
     const numericFile = Number(fileIndex);
-
+ 
     loading = true;
     loadingPhase = "initializing";
     loadingStatus.status = "Preparing torrent stream...";
     loadingStatus.phaseProgress = 10;
-
+ 
     try {
       await invoke("prepare_stream", {
         handleId: numericHandle,
@@ -835,7 +930,7 @@ let currentSkipSection = null;
       loading = false;
       return;
     }
-
+ 
     streamIsTorrent = true;
     if (!statsInterval) {
       statsInterval = setInterval(async () => {
@@ -853,7 +948,7 @@ let currentSkipSection = null;
         }
       }, 1000);
     }
-
+ 
     let pollInFlight = false;
     const pollStatus = async () => {
       // a slow backend reply must not stack up overlapping polls
@@ -864,19 +959,19 @@ let currentSkipSection = null;
           handleId: numericHandle,
           fileIndex: numericFile,
         });
-
+ 
         loadingStatus.progress = status.progress_bytes || 0;
         loadingStatus.total = status.total_bytes || 0;
         
         if (loadingStatus.total > 0) {
             torrentProgress = (loadingStatus.progress / loadingStatus.total) * 100;
         }
-
+ 
         loadingStatus.peers = status.peers || 0;
         loadingStatus.speed = status.download_speed
           ? status.download_speed * 125000
           : 0;
-
+ 
         if (status.status === "ready" && status.stream_info?.url && !src) {
           src = status.stream_info.url;
           if (pollInterval) {
@@ -888,9 +983,14 @@ let currentSkipSection = null;
           loadingStatus.phaseProgress = 90;
           await loadIntoPlayer(src);
           // loading = false will be set by the file_loaded mpv event listener
-        } else if (loadingPhase === "initializing") {
+        } else {
           loadingPhase = "buffering";
-          loadingStatus.status = "Buffering stream...";
+          const mb = ((loadingStatus.progress || 0) / (1024 * 1024)).toFixed(1);
+          const peers = loadingStatus.peers || 0;
+          loadingStatus.status =
+            peers > 0 || loadingStatus.progress > 0
+              ? `Buffering stream... (${peers} peers · ${mb} MB)`
+              : "Buffering stream... (connecting to peers)";
           loadingStatus.phaseProgress = 50;
         }
       } catch (error) {
@@ -900,13 +1000,13 @@ let currentSkipSection = null;
         pollInFlight = false;
       }
     };
-
+ 
     await pollStatus();
     if (!pollInterval) {
       pollInterval = setInterval(pollStatus, STREAM_POLL_INTERVAL);
     }
   }
-
+ 
   // librqbit stops a torrent for good on fatal errors (a full disk, say), and mpv only sees
   // the stream die, which would leave a see-through hole where the video was
   async function checkStreamError() {
@@ -914,25 +1014,28 @@ let currentSkipSection = null;
     const error = await invoke("get_stream_error", { handleId: Number(handleId) }).catch(() => null);
     if (!error || loadingPhase === "error") return;
     console.error("torrent stopped with an error:", error);
+    if (isVlcMode()) {
+      try { window.MagnoliaAndroid?.vlcStop?.(); } catch {}
+    }
     await invoke("mpv_run_command", { args: ["stop"] }).catch(() => {});
     playing = false;
     loadingStatus.status = describeStreamError(error);
     loadingPhase = "error";
     loading = true;
   }
-
+ 
   function describeStreamError(error) {
     if (/not enough space|no space left|os error (112|28)\b/i.test(error)) {
       return "Your disk is full, so the stream had to stop. Free up some space and try again.";
     }
     return `The stream stopped: ${error}`;
   }
-
+ 
   function toggleMute() {
     muted = !muted;
     // Mute/unmute will be synced via reactive statements
   }
-
+ 
   function changeVolume(e) {
     volume = parseFloat(e.target.value);
     if (volume > 0) {
@@ -941,9 +1044,9 @@ let currentSkipSection = null;
     }
     // Volume will be synced via reactive statements
   }
-
+ 
   let wasMaximizedBeforeFullscreen = false;
-
+ 
   async function toggleFullscreen() {
     const appWindow = getCurrentWindow();
     if (pipMode) await exitPip();
@@ -970,27 +1073,27 @@ let currentSkipSection = null;
       console.error("Fullscreen error:", err);
     }
   }
-
+ 
   // menus leave the way they came, unless the system asks for less motion
   const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
   const menuOut = { duration: reducedMotion ? 0 : 120 };
   const submenuOut = { x: 14, duration: reducedMotion ? 0 : 150 };
-
+ 
   // the short edge never goes under this, so the menus keep room to open
   const PIP_MIN_SHORT_EDGE = 180;
-
+ 
   // width / height of the video, which the mini player window keeps as it is resized
   let videoAspect = 16 / 9;
   let pipResizeUnlisten = null;
   let pipResizeTimer = null;
-
+ 
   // the mini player's size for a given long edge, in the video's shape
   function pipSize(longEdge) {
     return videoAspect >= 1
       ? { width: longEdge, height: Math.round(longEdge / videoAspect) }
       : { width: Math.round(longEdge * videoAspect), height: longEdge };
   }
-
+ 
   // macos locks the ratio natively while the window is dragged. elsewhere the height is
   // put back in line with the width once a resize settles
   async function lockPipAspect() {
@@ -1010,14 +1113,14 @@ let currentSkipSection = null;
       }, 150);
     });
   }
-
+ 
   async function unlockPipAspect() {
     clearTimeout(pipResizeTimer);
     pipResizeUnlisten?.();
     pipResizeUnlisten = null;
     await invoke("set_mini_player_window", { active: false, aspect: null }).catch(() => {});
   }
-
+ 
   // a new file can have a different shape: keep the width, fix the height
   async function refitPipWindow() {
     const appWindow = getCurrentWindow();
@@ -1033,7 +1136,7 @@ let currentSkipSection = null;
       console.error("PiP refit error:", err);
     }
   }
-
+ 
   function pipMinSize() {
     const size = pipSize(PIP_MIN_WIDTH);
     const shortEdge = Math.min(size.width, size.height);
@@ -1041,11 +1144,11 @@ let currentSkipSection = null;
     const grow = PIP_MIN_SHORT_EDGE / shortEdge;
     return { width: Math.round(size.width * grow), height: Math.round(size.height * grow) };
   }
-
+ 
   function notifyPipMode() {
     window.dispatchEvent(new CustomEvent("videoPipMode", { detail: { active: pipMode } }));
   }
-
+ 
   async function enterPip() {
     const appWindow = getCurrentWindow();
     try {
@@ -1060,14 +1163,14 @@ let currentSkipSection = null;
       const position = (await appWindow.outerPosition()).toLogical(scale);
       preWindowState = { maximized, size, position };
       if (maximized) await appWindow.unmaximize();
-
+ 
       // the configured min size is larger than the pip window, so drop it first
       const pipMin = pipMinSize();
       const pip = pipSize(PIP_WIDTH);
       if (pip.width < pipMin.width) Object.assign(pip, pipMin);
       await appWindow.setMinSize(new LogicalSize(pipMin.width, pipMin.height));
       await appWindow.setSize(new LogicalSize(pip.width, pip.height));
-
+ 
       const monitor = await currentMonitor();
       if (monitor) {
         const area = monitor.workArea ?? { position: monitor.position, size: monitor.size };
@@ -1078,9 +1181,9 @@ let currentSkipSection = null;
           Math.round(origin.y + bounds.height - pip.height - PIP_MARGIN)
         ));
       }
-
+ 
       await lockPipAspect();
-
+ 
       await appWindow.setAlwaysOnTop(pipAlwaysOnTop);
       pipMode = true;
       closeAllMenus();
@@ -1089,7 +1192,7 @@ let currentSkipSection = null;
       console.error("Enter PiP error:", err);
     }
   }
-
+ 
   async function exitPip() {
     const appWindow = getCurrentWindow();
     try {
@@ -1114,11 +1217,11 @@ let currentSkipSection = null;
       notifyPipMode();
     }
   }
-
+ 
   function togglePip() {
     return pipMode ? exitPip() : enterPip();
   }
-
+ 
   async function togglePipAlwaysOnTop() {
     pipAlwaysOnTop = !pipAlwaysOnTop;
     try {
@@ -1127,7 +1230,7 @@ let currentSkipSection = null;
       console.error("Always on top error:", err);
     }
   }
-
+ 
   function closeAllMenus() {
     showAudioMenu = false;
     showSubtitleMenu = false;
@@ -1141,7 +1244,7 @@ let currentSkipSection = null;
     showZoomSubmenu = false;
     showEpisodesPanel = false;
   }
-
+ 
   function getClientX(event) {
     if (event.touches && event.touches.length > 0) {
       return event.touches[0].clientX;
@@ -1151,7 +1254,7 @@ let currentSkipSection = null;
     }
     return event.clientX;
   }
-
+ 
   function handleProgressHover(event) {
     if (!progressBar || !isFinite(duration)) return;
     const clientX = getClientX(event);
@@ -1165,23 +1268,23 @@ let currentSkipSection = null;
       seekPreviewTime = hoverTime;
     }
   }
-
+ 
   function handleProgressLeave() {
     hoverTime = null;
     hoverX = 0;
   }
-
+ 
   function startDrag(event) {
     isSeeking = true;
     document.body.style.userSelect = "none";
     handleProgressHover(event);
   }
-
+ 
   function handleDrag(event) {
     if (!isSeeking) return;
     handleProgressHover(event);
   }
-
+ 
   function stopDrag(event) {
     if (!isSeeking) return;
     isSeeking = false;
@@ -1190,14 +1293,14 @@ let currentSkipSection = null;
     if (hoverTime !== null && isFinite(duration)) {
       const newTime = Math.min(Math.max(hoverTime, 0), duration);
       currentTime = newTime;
-      invoke("seek_video", { seconds: newTime }).catch(e => console.error("seek_video failed:", e));
+      playerSeek(newTime);
     }
     justSeeked = true;
     setTimeout(() => {
       justSeeked = false;
     }, 500);
   }
-
+ 
   function handleProgressTouchStart(event) {
     if (!progressBar || !isFinite(duration) || duration <= 0) return;
     event.preventDefault();
@@ -1206,14 +1309,14 @@ let currentSkipSection = null;
     isSeeking = true;
     handleProgressHover(event);
   }
-
+ 
   function handleProgressTouchMove(event) {
     if (!isSeeking) return;
     event.preventDefault();
     event.stopPropagation();
     handleProgressHover(event);
   }
-
+ 
   function handleProgressTouchEnd(event) {
     if (!isSeeking) return;
     event.stopPropagation();
@@ -1223,7 +1326,7 @@ let currentSkipSection = null;
     if (isFinite(targetTime) && isFinite(duration) && duration > 0) {
       const newTime = Math.min(Math.max(targetTime, 0), duration);
       currentTime = newTime;
-      invoke("seek_video", { seconds: newTime }).catch(e => console.error("seek_video failed:", e));
+      playerSeek(newTime);
     }
     hoverTime = null;
     justSeeked = true;
@@ -1232,7 +1335,7 @@ let currentSkipSection = null;
     }, 500);
     if (isMobile) scheduleControlsHide();
   }
-
+ 
   // Convert mpv's seekable ranges (seconds) into clamped, merged percent
   // segments for the seek bar. Merging close ranges and dropping sub-pixel
   // slivers keeps the bar from flickering as the cache state updates.
@@ -1261,7 +1364,7 @@ let currentSkipSection = null;
       }))
       .filter((r) => r.width >= 0.15);
   }
-
+ 
   // the parts of `ranges` ({start, width} in % of the bar) inside one segment, in % of
   // that segment
   function clipRanges(ranges, segStart, segEnd) {
@@ -1274,7 +1377,7 @@ let currentSkipSection = null;
     }
     return out;
   }
-
+ 
   // the seek bar as one segment per chapter (a single one without chapters), each
   // carrying its own slice of what is already available
   function buildSeekSegments(chapterList, dur, buffered, pieces) {
@@ -1297,7 +1400,7 @@ let currentSkipSection = null;
       };
     });
   }
-
+ 
   // the backend owns every watch rule; this only reports where playback is.
   // media details go along once per session so the title lands in watch history
   async function saveProgress({ withHistory = false } = {}) {
@@ -1314,14 +1417,14 @@ let currentSkipSection = null;
     };
     await watchProgressStore.recordProgress(update);
   }
-
+ 
   // mpv reached the credits or the end of the file, as decided by the backend
   function markCompleted() {
     if (markedCompleted) return;
     markedCompleted = true;
     saveProgress();
   }
-
+ 
   // quick play hands over the stored history item, which has no season list
   async function historyMedia() {
     if (mediaType !== 'tv' || metadata?.seasons) return metadata;
@@ -1333,7 +1436,7 @@ let currentSkipSection = null;
       return metadata;
     }
   }
-
+ 
   // the credit is plain html, and following its links inside the webview would replace the
   // whole app, so they go to the system browser instead
   async function openAttributionLink(event) {
@@ -1347,7 +1450,7 @@ let currentSkipSection = null;
       console.error("failed to open link:", e);
     }
   }
-
+ 
   function setStalled(next) {
     if (next === stalled) return;
     stalled = next;
@@ -1358,7 +1461,7 @@ let currentSkipSection = null;
       showBufferingIndicator = false;
     }
   }
-
+ 
   function handleMpvProgress(payload) {
     if (payload.time_pos !== undefined && payload.time_pos !== null) {
       currentTime = payload.time_pos;
@@ -1368,15 +1471,15 @@ let currentSkipSection = null;
     }
     playing = payload.is_playing;
     setStalled(!!payload.is_buffering || !!payload.is_seeking);
-
+ 
     // Check for cache clearing on completion
     if (duration > 0 && currentTime / duration > 0.9 && clearCacheAfterWatch && !cacheCleared && mediaId) {
       cacheCleared = true;
       invoke('clear_cache_item', { id: mediaId.toString() }).catch(e => console.error('Failed to clear cache', e));
     }
-
+ 
     checkSkipSections();
-
+ 
     // Track progress periodically (every 10 seconds)
     if (playing && !loading && currentTime > 0 && mediaId && mediaType) {
       if (!progressTrackingInterval) {
@@ -1393,10 +1496,10 @@ let currentSkipSection = null;
       progressTrackingInterval = null;
     }
   }
-
+ 
   function checkSkipSections() {
     if (!chapters || chapters.length === 0 || !duration) return;
-
+ 
     // Find current chapter (using start_time property)
     let currentChapter = null;
     for (let i = 0; i < chapters.length; i++) {
@@ -1410,7 +1513,7 @@ let currentSkipSection = null;
         break;
       }
     }
-
+ 
 // Check for skippable section
     if (currentChapter && currentChapter.title) {
       // chapters arrive from the backend already classified
@@ -1459,16 +1562,16 @@ let currentSkipSection = null;
         skipTimerInterval = null;
       }
     }
-
+ 
     // Check for next episode button (ending section)
     if (duration > 0 && seasonNum !== null && episodeNum !== null) {
       let shouldShowNext = false;
-
+ 
       // Check if current chapter indicates ending
       if (currentChapter?.is_ending) {
         shouldShowNext = true;
       }
-
+ 
       // Fallback to existing logic: last chapter is short and at the end
       if (!shouldShowNext) {
         const endingThreshold = duration * 0.85; // Last 15% of video
@@ -1494,10 +1597,10 @@ let currentSkipSection = null;
       }
     }
   }
-
+ 
   function skipSection() {
     if (currentSkipSection) {
-      invoke("seek_video", { seconds: currentSkipSection.end_time }).catch(e => console.error("seek_video failed:", e));
+      playerSeek(currentSkipSection.end_time);
       showSkipButton = false;
       skipTimerActive = false;
       currentSkipSection = null;
@@ -1505,17 +1608,17 @@ let currentSkipSection = null;
       if (skipTimerInterval) clearInterval(skipTimerInterval);
     }
   }
-
+ 
   async function goToNextEpisode() {
     if (seasonNum === null || episodeNum === null) return;
-
+ 
     // moving on to the next episode means this one is done
     markedCompleted = true;
     saveProgress();
-
+ 
     await openNextEpisode();
   }
-
+ 
   async function openNextEpisode() {
     // split anime episodes share a file, so the backend skips past the rest of this one
     const nextEpisode = await invoke('get_next_episode', {
@@ -1540,7 +1643,7 @@ let currentSkipSection = null;
         }
       }));
     };
-
+ 
     // the backend readies the next episode's saved torrent, if one was picked
     try {
       const plan = await invoke('prepare_saved_playback', {
@@ -1549,18 +1652,18 @@ let currentSkipSection = null;
         season: seasonNum,
         episode: nextEpisode,
       });
-
+ 
       if (!plan) {
         // no saved torrent, so let the user pick one for the next episode
         console.log('No saved torrent found, opening media detail for torrent selection');
         openDetailForNext();
         return;
       }
-
+ 
       console.log('Found saved torrent for next episode:', plan);
       // Close current player before loading next episode
       dispatch('close');
-
+ 
       const showName = metadata?.name || metadata?.title || title;
       // VideoPlayer will handle stream preparation and show proper loading phases
       window.dispatchEvent(
@@ -1585,7 +1688,7 @@ let currentSkipSection = null;
       openDetailForNext();
     }
   }
-
+ 
   async function syncFullscreenState() {
     if (isMobile) return;
     try {
@@ -1595,13 +1698,13 @@ let currentSkipSection = null;
       // ignore on platforms without desktop fullscreen API
     }
   }
-
+ 
   function close() {
     dispatch("close");
   }
-
+ 
   // formatTime moved to src/lib/utils/timeUtils.js
-
+ 
   function hasAnyMenuOpen() {
     return (
       showPlayerMenu ||
@@ -1615,7 +1718,7 @@ let currentSkipSection = null;
       showEpisodesPanel
     );
   }
-
+ 
   $: anyMenuOpen =
     showPlayerMenu ||
     showChaptersMenu ||
@@ -1626,7 +1729,7 @@ let currentSkipSection = null;
     showScalingSubmenu ||
     showZoomSubmenu ||
     showEpisodesPanel;
-
+ 
   $: hasMobileSubmenu =
     isMobile &&
     (showAudioSubmenu ||
@@ -1634,7 +1737,7 @@ let currentSkipSection = null;
       showSubtitleSettings ||
       showStatsSubmenu ||
       showZoomSubmenu);
-
+ 
   function scheduleControlsHide() {
     clearTimeout(controlsTimeout);
     const delay = isMobile ? 3500 : CONTROLS_HIDE_TIMEOUT;
@@ -1646,7 +1749,7 @@ let currentSkipSection = null;
       }
     }, delay);
   }
-
+ 
   function handleMouseMove() {
     // Ignore synthetic mousemove fired after touch events on iOS/mobile
     if (isMobile) return;
@@ -1656,7 +1759,7 @@ let currentSkipSection = null;
     }
     scheduleControlsHide();
   }
-
+ 
   function handleVideoSurfaceClick() {
     if (!isMobile) {
       togglePlay();
@@ -1675,13 +1778,13 @@ let currentSkipSection = null;
       clearTimeout(controlsTimeout);
     }
   }
-
+ 
   function seekRelative(delta) {
     if (!isFinite(currentTime)) return;
     const maxTime = isFinite(duration) && duration > 0 ? duration : currentTime + Math.max(0, delta);
     const newTime = Math.min(Math.max(0, currentTime + delta), maxTime);
     currentTime = newTime;
-    invoke("seek_video", { seconds: newTime }).catch(e => console.error("seek_video failed:", e));
+    playerSeek(newTime);
     showShortcutIndicator(
       delta < 0 ? "seek-backward" : "seek-forward",
       `${delta > 0 ? "+" : ""}${delta}s`,
@@ -1690,13 +1793,13 @@ let currentSkipSection = null;
     );
     if (isMobile) scheduleControlsHide();
   }
-
+ 
   async function handleMobilePlayToggle() {
     await togglePlay();
     if (isMobile) scheduleControlsHide();
   }
-
-
+ 
+ 
   function getCountryCode(languageCode) {
     if (!languageCode) return null;
     const code = languageCode.toLowerCase();
@@ -2017,14 +2120,18 @@ let currentSkipSection = null;
     };
     return map[code] || null;
   }
-
+ 
   async function selectAudioTrack(index) {
     const track = videoMetadata?.audio_tracks?.[index];
     if (!track) return;
     selectedAudioTrack = index;
     loadingAudio = true;
     try {
-      await invoke("mpv_run_command", { args: ["set", "aid", String(track.id)] });
+      if (isVlcMode()) {
+        window.MagnoliaAndroid?.vlcSetAudioTrack?.(Number(track.id));
+      } else {
+        await invoke("mpv_run_command", { args: ["set", "aid", String(track.id)] });
+      }
       if (track.lang) localStorage.setItem('lastAudioLanguage', track.lang);
     } catch (e) {
       console.error("Failed to switch audio track:", e);
@@ -2034,34 +2141,87 @@ let currentSkipSection = null;
     }
     saveTrackPreferences();
   }
-
+ 
+  async function loadAndroidParsedSubCues(path) {
+    if (!isAndroid || !path) {
+      androidParsedSubCues = [];
+      return;
+    }
+    try {
+      const rawText = await invoke("read_subtitle_text", { path });
+      androidParsedSubCues = parseSubtitleCues(rawText);
+    } catch (e) {
+      console.warn("Failed to parse subtitle cues for Android overlay:", e);
+      androidParsedSubCues = [];
+    }
+  }
+ 
   // picks the mpv track a source was already loaded into, so choosing it again doesn't add another
   async function loadSubtitleSource(url, getPath) {
     const existing = addedSubTracks.find(t => subtitleSourceUrl(t) === url);
     if (existing) {
       await invoke("mpv_run_command", { args: ["set", "sid", String(existing.id)] });
+      const cachedPath = subtitleFiles.get(url) || existing.external_filename;
+      await loadAndroidParsedSubCues(cachedPath);
       return;
     }
     const path = await getPath();
     subtitleFiles.set(url, path);
+    await loadAndroidParsedSubCues(path);
     await invoke("mpv_run_command", { args: ["sub-add", path, "select"] });
   }
-
+ 
   async function selectSubtitle(track, trackIndex) {
+    const prevTrack = selectedSubtitleTrack;
     selectedSubtitleTrack = trackIndex;
     loadingSubtitle = true;
     try {
-      if (track.source === "local") {
+      if (isVlcMode()) {
+        if (track.source === "file" || track.source === "local" || (track.url && /^https?:/i.test(track.url))) {
+          const path = (track.source === "file" || track.source === "local")
+            ? track.url
+            : (subtitleFiles.get(track.url) || await invoke("download_subtitle", { url: track.url }));
+          subtitleFiles.set(track.url, path);
+          const isStyledAss = /\.(ass|ssa)$/i.test(displaySubtitleFileName(path)) && !subtitleSettings.overrideAssStyles;
+          if (isStyledAss) {
+            vlcUsingOverlaySub = false;
+            androidParsedSubCues = [];
+            window.MagnoliaAndroid?.vlcAddSubtitle?.(path);
+          } else {
+            vlcUsingOverlaySub = true;
+            await loadAndroidParsedSubCues(path);
+            if (androidParsedSubCues.length > 0) {
+              window.MagnoliaAndroid?.vlcSetSubtitleTrack?.(-1);
+            } else {
+              // Fallback to native libVLC rendering if cue parsing returned nothing (e.g. binary .sub or content:// URI)
+              vlcUsingOverlaySub = false;
+              window.MagnoliaAndroid?.vlcAddSubtitle?.(path);
+            }
+          }
+          selectedSubtitleLanguage = (track.source === "file" || track.source === "local")
+            ? null
+            : (track.lang || track.language);
+        } else {
+          vlcUsingOverlaySub = false;
+          androidParsedSubCues = [];
+          const subTrack = videoMetadata?.subtitle_tracks?.[trackIndex];
+          if (subTrack) {
+            window.MagnoliaAndroid?.vlcSetSubtitleTrack?.(Number(subTrack.id));
+          }
+          selectedSubtitleLanguage = null;
+        }
+      } else if (track.source === "local") {
         // Local subtitle pack file — load directly from disk
         await loadSubtitleSource(track.url, async () => track.url);
         selectedSubtitleLanguage = null;
       } else if (track.url && /^https?:/i.test(track.url)) {
-        // External subtitle (SubDL or extension source) — download (and
-        // unzip if needed) to a temp file, then load via sub-add
+        // External subtitle (SubDL, OpenSubtitles, or extension source) — download
+        // (and unzip/gunzip if needed) to a writable temp file, then load via sub-add
         await loadSubtitleSource(track.url, () => invoke("download_subtitle", { url: track.url }));
         selectedSubtitleLanguage = track.lang || track.language;
       } else {
         // Embedded subtitle — use mpv track id
+        androidParsedSubCues = [];
         const subTrack = videoMetadata?.subtitle_tracks?.[trackIndex];
         if (subTrack) {
           await invoke("mpv_run_command", { args: ["set", "sid", String(subTrack.id)] });
@@ -2071,12 +2231,13 @@ let currentSkipSection = null;
       saveTrackPreferences();
     } catch (error) {
       console.error("Failed to load subtitle:", error);
+      selectedSubtitleTrack = prevTrack;
     } finally {
       loadingSubtitle = false;
       showSubtitleMenu = false;
     }
   }
-
+ 
   async function loadSubtitleFromFile() {
     showSubtitleSubmenu = false;
     const selected = await openFileDialog({
@@ -2086,8 +2247,28 @@ let currentSkipSection = null;
     if (!selected) return;
     const path = normalizeDialogPath(selected);
     if (!path) return;
+    if (isVlcMode()) {
+      let existingIdx = loadedFileSubtitles.findIndex(t => t.url === path);
+      if (existingIdx < 0) {
+        loadedFileSubtitles = [
+          ...loadedFileSubtitles,
+          {
+            source: "file",
+            url: path,
+            title: displaySubtitleFileName(path),
+            ext: subtitleFileBadge(path),
+            lang: null,
+            language: null,
+          },
+        ];
+        existingIdx = loadedFileSubtitles.length - 1;
+      }
+      await selectSubtitle(loadedFileSubtitles[existingIdx], fileTrackIndex(existingIdx));
+      return;
+    }
     loadingSubtitle = true;
     try {
+      await loadAndroidParsedSubCues(path);
       await invoke("mpv_run_command", { args: ["sub-add", path, "select"] });
     } catch (e) {
       console.error("Failed to load subtitle file:", e);
@@ -2095,25 +2276,32 @@ let currentSkipSection = null;
       loadingSubtitle = false;
     }
   }
-
+ 
   async function disableSubtitles() {
     selectedSubtitleTrack = -1;
     selectedSubtitleLanguage = null;
     loadingSubtitle = false;
-    await invoke("mpv_run_command", { args: ["set", "sid", "no"] }).catch(() => {});
+    vlcUsingOverlaySub = false;
+    androidParsedSubCues = [];
+    androidSubText = "";
+    if (isVlcMode()) {
+      try { window.MagnoliaAndroid?.vlcSetSubtitleTrack?.(-1); } catch {}
+    } else {
+      await invoke("mpv_run_command", { args: ["set", "sid", "no"] }).catch(() => {});
+    }
     saveTrackPreferences();
     showSubtitleMenu = false;
   }
-
+ 
   async function jumpToChapter(startTime) {
     if (isFinite(startTime)) {
       const newTime = duration > 0 ? Math.min(startTime, duration) : startTime;
       currentTime = newTime;
-      await invoke("seek_video", { seconds: newTime }).catch(e => console.error("seek_video failed:", e));
+      playerSeek(newTime);
     }
     showChaptersMenu = false;
   }
-
+ 
   async function openInExternalPlayer() {
     try {
       const settings = await invoke('get_settings');
@@ -2145,12 +2333,12 @@ let currentSkipSection = null;
       alert(`Failed to open external player: ${error}`);
     }
   }
-
+ 
   function restoreInternalPlayer() {
     playingInExternal = false;
     // Video will auto-resume if it was playing
   }
-
+ 
   async function openInVLC() {
     if (!src) return;
     try {
@@ -2164,7 +2352,7 @@ let currentSkipSection = null;
       console.error("Failed to open in VLC:", error);
     }
   }
-
+ 
   async function openInOutplayer() {
     if (!src) return;
     try {
@@ -2178,7 +2366,7 @@ let currentSkipSection = null;
       console.error("Failed to open in Outplayer:", error);
     }
   }
-
+ 
   async function toggleKeepAlive() {
     keepAliveEnabled = !keepAliveEnabled;
     try {
@@ -2187,11 +2375,32 @@ let currentSkipSection = null;
       console.error("Failed to toggle background keep alive:", error);
     }
   }
-
+ 
+  async function openInAndroidPlayer(player) {
+    if (!src) return;
+    try {
+      if (playing) {
+        if (isVlcMode()) {
+          window.MagnoliaAndroid?.vlcPause?.();
+        } else {
+          await invoke("cycle_pause").catch(() => {});
+        }
+      }
+      await invoke("open_android_external_video", {
+        url: src,
+        player,
+        title: title || "Magnolia",
+      });
+      closeAllMenus();
+    } catch (error) {
+      console.error(`Failed to open in Android player (${player}):`, error);
+    }
+  }
+ 
   async function copyStreamLink() {
     if (!src) return;
     try {
-      if (isIOS) {
+      if (isIOS || isAndroid) {
         await invoke("copy_to_clipboard", { text: src });
       }
       if (navigator.clipboard?.writeText) {
@@ -2206,7 +2415,7 @@ let currentSkipSection = null;
       console.error("Failed to copy stream link:", error);
     }
   }
-
+ 
   async function applyVideoZoomToMpv() {
     const unscaled = videoZoomMode === "original" ? "yes" : "no";
     const keepaspect = videoZoomMode === "stretch" ? "no" : "yes";
@@ -2221,7 +2430,26 @@ let currentSkipSection = null;
       videoZoomPercent === 100
         ? "0"
         : String(Number(Math.log2(videoZoomPercent / 100).toFixed(4)));
-
+ 
+    // Direct HW (mediacodec_embed) and libVLC bypass mpv's scaler; apply zoom/aspect
+    // natively on the Android video view instead.
+    if (isAndroid && (androidVideoMode === "direct" || androidVideoMode === "direct_surface" || androidVideoMode === "vlc")) {
+      let aspectNum = 0;
+      if (videoAspectRatio !== "auto") {
+        const [a, b] = String(videoAspectRatio).split(":").map(Number);
+        if (a > 0 && b > 0) aspectNum = a / b;
+      }
+      try {
+        window.MagnoliaAndroid?.setDirectScaling?.(
+          videoZoomMode,
+          videoPanscan,
+          aspectNum,
+          Math.round(videoZoomPercent)
+        );
+      } catch {}
+      if (isVlcMode()) return;
+    }
+ 
     const opts = [
       ["video-unscaled", unscaled],
       ["keepaspect", keepaspect],
@@ -2233,7 +2461,7 @@ let currentSkipSection = null;
       await invoke("mpv_set_option_string", { name, value }).catch(() => {});
     }
   }
-
+ 
   function setVideoZoomMode(mode) {
     videoZoomMode = mode;
     if (mode === "fill") {
@@ -2249,7 +2477,7 @@ let currentSkipSection = null;
     videoZoomPercent = 100;
     applyVideoZoomToMpv();
   }
-
+ 
   function setVideoAspectRatio(ratio) {
     videoAspectRatio = ratio;
     if (videoZoomMode === "stretch" || videoZoomMode === "original") {
@@ -2257,14 +2485,14 @@ let currentSkipSection = null;
     }
     applyVideoZoomToMpv();
   }
-
+ 
   function setVideoPanscan(percent) {
     const clamped = Math.max(0, Math.min(100, Number(percent) || 0));
     videoPanscan = clamped / 100;
     videoZoomMode = clamped >= 100 ? "fill" : "fit";
     applyVideoZoomToMpv();
   }
-
+ 
   function setVideoZoomPercent(percent) {
     const clamped = Math.max(50, Math.min(200, Number(percent) || 100));
     videoZoomPercent = clamped;
@@ -2273,7 +2501,7 @@ let currentSkipSection = null;
     }
     applyVideoZoomToMpv();
   }
-
+ 
   function resetVideoZoom() {
     videoZoomMode = "fit";
     videoAspectRatio = "auto";
@@ -2281,7 +2509,7 @@ let currentSkipSection = null;
     videoZoomPercent = 100;
     applyVideoZoomToMpv();
   }
-
+ 
   function togglePlayerMenu() {
     showPlayerMenu = !showPlayerMenu;
     if (showPlayerMenu) showChaptersMenu = false;
@@ -2292,7 +2520,7 @@ let currentSkipSection = null;
     showScalingSubmenu = false;
     showZoomSubmenu = false;
   }
-
+ 
   function toggleZoomSubmenu(event) {
     showZoomSubmenu = !showZoomSubmenu;
     showAudioSubmenu = false;
@@ -2301,18 +2529,18 @@ let currentSkipSection = null;
     showStatsSubmenu = false;
     showScalingSubmenu = false;
     if (!showZoomSubmenu) return;
-
+ 
     const buttonRect = event.currentTarget.getBoundingClientRect();
     zoomSubmenuX = buttonRect.left - 336;
     zoomSubmenuY = buttonRect.top - 8;
     setTimeout(() => {
       if (!zoomSubmenuElement) return;
-      const maxY = window.innerHeight - zoomSubmenuElement.offsetHeight - 20;
-      zoomSubmenuX = buttonRect.left - zoomSubmenuElement.offsetWidth - 16;
-      zoomSubmenuY = Math.max(20, Math.min(buttonRect.top, maxY)) - 8;
+      const maxY = Math.max(16, window.innerHeight - zoomSubmenuElement.offsetHeight - 20);
+      zoomSubmenuX = Math.max(16, buttonRect.left - zoomSubmenuElement.offsetWidth - 16);
+      zoomSubmenuY = Math.max(16, Math.min(buttonRect.top - 8, maxY));
     }, 0);
   }
-
+ 
   function toggleStatsSubmenu(event) {
     showStatsSubmenu = !showStatsSubmenu;
     showScalingSubmenu = false;
@@ -2321,19 +2549,19 @@ let currentSkipSection = null;
     showSubtitleSubmenu = false;
     showSubtitleSettings = false;
     if (!showStatsSubmenu) return;
-
+ 
     const buttonRect = event.currentTarget.getBoundingClientRect();
     statsSubmenuX = buttonRect.left - 396;
-    statsSubmenuY = buttonRect.top - 8;
+    statsSubmenuY = Math.max(16, buttonRect.top - 8);
     // place it beside the menu once its real size is known
     setTimeout(() => {
       if (!statsSubmenuElement) return;
-      const maxY = window.innerHeight - statsSubmenuElement.offsetHeight - 20;
-      statsSubmenuX = buttonRect.left - statsSubmenuElement.offsetWidth - 16;
-      statsSubmenuY = Math.max(20, Math.min(buttonRect.top, maxY)) - 8;
+      const maxY = Math.max(16, window.innerHeight - statsSubmenuElement.offsetHeight - 20);
+      statsSubmenuX = Math.max(16, buttonRect.left - statsSubmenuElement.offsetWidth - 16);
+      statsSubmenuY = Math.max(16, Math.min(buttonRect.top - 8, maxY));
     }, 0);
   }
-
+ 
   function toggleAudioSubmenu(event) {
     const wasOpen = showAudioSubmenu;
     showAudioSubmenu = !showAudioSubmenu;
@@ -2347,8 +2575,8 @@ let currentSkipSection = null;
       const buttonRect = button.getBoundingClientRect();
       
       // Store button position for initial render
-      audioSubmenuX = buttonRect.left - 316;
-      audioSubmenuY = buttonRect.top - 8;
+      audioSubmenuX = Math.max(16, buttonRect.left - 316);
+      audioSubmenuY = Math.max(16, buttonRect.top - 8);
       
       // Wait for submenu to render, then position it accurately
       setTimeout(() => {
@@ -2357,19 +2585,19 @@ let currentSkipSection = null;
           const submenuHeight = audioSubmenuElement.offsetHeight;
           
           // Position submenu to the left of the button with gap
-          audioSubmenuX = buttonRect.left - submenuWidth - 16;
+          audioSubmenuX = Math.max(16, buttonRect.left - submenuWidth - 16);
           
           // Align with button top, constrained to viewport
-          const minY = 20;
-          const maxY = window.innerHeight - submenuHeight - 20;
-          audioSubmenuY = Math.max(minY, Math.min(buttonRect.top, maxY)) - 8;
+          const minY = 16;
+          const maxY = Math.max(minY, window.innerHeight - submenuHeight - 20);
+          audioSubmenuY = Math.max(minY, Math.min(buttonRect.top - 8, maxY));
           
           console.log('Audio submenu position:', { x: audioSubmenuX, y: audioSubmenuY, submenuWidth, buttonLeft: buttonRect.left });
         }
       }, 0);
     }
   }
-
+ 
   function toggleSubtitleSubmenu(event) {
     const wasOpen = showSubtitleSubmenu;
     showSubtitleSubmenu = !showSubtitleSubmenu;
@@ -2384,8 +2612,8 @@ let currentSkipSection = null;
       const buttonRect = button.getBoundingClientRect();
       
       // Store button position for initial render
-      subtitleSubmenuX = buttonRect.left - 316;
-      subtitleSubmenuY = buttonRect.top - 8;
+      subtitleSubmenuX = Math.max(16, buttonRect.left - 316);
+      subtitleSubmenuY = Math.max(16, buttonRect.top - 8);
       
       // Wait for submenu to render, then position it accurately
       setTimeout(() => {
@@ -2394,22 +2622,22 @@ let currentSkipSection = null;
           const submenuHeight = subtitleSubmenuElement.offsetHeight;
           
           // Position submenu to the left of the button with gap
-          subtitleSubmenuX = buttonRect.left - submenuWidth - 16;
+          subtitleSubmenuX = Math.max(16, buttonRect.left - submenuWidth - 16);
           
           // Align with button top, constrained to viewport
-          const minY = 20;
-          const maxY = window.innerHeight - submenuHeight - 20;
-          subtitleSubmenuY = Math.max(minY, Math.min(buttonRect.top, maxY)) - 8;
+          const minY = 16;
+          const maxY = Math.max(minY, window.innerHeight - submenuHeight - 20);
+          subtitleSubmenuY = Math.max(minY, Math.min(buttonRect.top - 8, maxY));
           
           console.log('Subtitle submenu position:', { x: subtitleSubmenuX, y: subtitleSubmenuY, submenuWidth, buttonLeft: buttonRect.left });
         }
       }, 0);
     }
   }
-
+ 
   function toggleSubtitleSettings(event) {
     showSubtitleSettings = !showSubtitleSettings;
-
+ 
     if (showSubtitleSettings) {
       subtitlePreviewBg = randomSubtitlePreviewBackground();
       const button = event.currentTarget;
@@ -2424,7 +2652,8 @@ let currentSkipSection = null;
           const width = subtitleSettingsElement.offsetWidth;
           const height = subtitleSettingsElement.offsetHeight;
           
-          subtitleSettingsX = buttonRect.left - width - 16;
+          // keep the panel inside the screen (TV viewports are narrow)
+          subtitleSettingsX = Math.max(16, Math.min(buttonRect.left - width - 16, window.innerWidth - width - 16));
           
           const minY = 20;
           const maxY = window.innerHeight - height - 20;
@@ -2433,7 +2662,7 @@ let currentSkipSection = null;
       }, 0);
     }
   }
-
+ 
   function handleGlobalClick(event) {
     if (showSubtitleSettings && subtitleSettingsElement && !subtitleSettingsElement.contains(event.target)) {
       showSubtitleSettings = false;
@@ -2442,30 +2671,38 @@ let currentSkipSection = null;
       showEpisodesPanel = false;
     }
   }
-
+ 
   function updateSubtitleSettings(key, value) {
     subtitleSettings = { ...subtitleSettings, [key]: value };
     localStorage.setItem('subtitleSettings', JSON.stringify(subtitleSettings));
     applyAllSubtitleSettingsToMpv();
   }
-
+ 
   function updateSubtitleOffset(delta) {
     subtitleOffset = parseFloat((subtitleOffset + delta).toFixed(1));
-    invoke("mpv_set_option_string", { name: "sub-delay", value: String(subtitleOffset) }).catch(() => {});
+    if (isVlcMode()) {
+      try { window.MagnoliaAndroid?.vlcSetSubtitleDelay?.(subtitleOffset); } catch {}
+    } else {
+      invoke("mpv_set_option_string", { name: "sub-delay", value: String(subtitleOffset) }).catch(() => {});
+    }
     if (saveTimeout) clearTimeout(saveTimeout);
     saveTimeout = setTimeout(() => saveTrackPreferences(), 1000);
   }
-
+ 
   function resetSubtitleOffset() {
     subtitleOffset = 0;
-    invoke("mpv_set_option_string", { name: "sub-delay", value: "0" }).catch(() => {});
+    if (isVlcMode()) {
+      try { window.MagnoliaAndroid?.vlcSetSubtitleDelay?.(0); } catch {}
+    } else {
+      invoke("mpv_set_option_string", { name: "sub-delay", value: "0" }).catch(() => {});
+    }
     saveTrackPreferences();
   }
-
+ 
   function resetSubtitleSetting(key) {
     updateSubtitleSettings(key, defaultSubtitleSettings[key]);
   }
-
+ 
   async function toggleHideChapters() {
     hideChapterMarkers = !hideChapterMarkers;
     try {
@@ -2476,7 +2713,172 @@ let currentSkipSection = null;
       console.error('failed to save hideChapterMarkers:', error);
     }
   }
+ 
+  const ANDROID_VIDEO_MODES = ["gpu", "direct", "direct_surface", "software", "vlc"];
+  const ANDROID_VIDEO_MODE_LABELS = {
+    gpu: "GPU",
+    direct: "Direct HW",
+    direct_surface: "Direct HW+",
+    software: "Safe SW",
+    vlc: "VLC",
+  };
+  let androidVideoMode = "gpu";
+  $: useVlc = isAndroid && androidVideoMode === "vlc";
+  function isVlcMode() {
+    return isAndroid && androidVideoMode === "vlc";
+  }
+  async function stopMpvBriefly() {
+    await Promise.race([
+      invoke("mpv_run_command", { args: ["stop"] }).catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, 400)),
+    ]);
+  }
+  let androidSubText = "";
+  let androidParsedSubCues = [];
+ 
+  $: cleanedMpvSubText = androidSubText
+    ? androidSubText
+        .replace(/\{[^}]*\}/g, "")
+        .replace(/<br\s*\/?>/gi, "\n")
+        .replace(/<\/?[a-z][^>]*>/gi, "")
+        .trim()
+    : "";
+ 
+  $: androidOverlaySubText =
+    selectedSubtitleTrack === -1 && !(useVlc && androidParsedSubCues.length > 0)
+      ? ""
+      : cleanedMpvSubText ||
+        (androidParsedSubCues.length > 0
+          ? findActiveCueText(androidParsedSubCues, currentTime, subtitleOffset)
+          : "");
+ 
+  function handleVlcEvent(event) {
+    if (!isVlcMode()) return;
+    const { type, payload } = event.detail || {};
+    if (type === "status") {
+      if (loading && payload?.message) {
+        loadingStatus.status = payload.message;
+      }
+    } else if (type === "vout") {
+      loading = false;
+      loadingPhase = "ready";
+      if (isMobile) scheduleControlsHide();
+    } else if (type === "progress") {
+      if (loading && (payload?.is_playing || (payload?.time_pos ?? 0) > 0)) {
+        loading = false;
+        loadingPhase = "ready";
+        if (isMobile) scheduleControlsHide();
+      }
+      handleMpvProgress(payload);
+    } else if (type === "loaded") {
+      loading = false;
+      playing = true;
+      loadingPhase = "ready";
+      if (isMobile) scheduleControlsHide();
+      setTimeout(() => {
+        loadTrackPreferences();
+      }, 400);
+    } else if (type === "tracks") {
+      const prevEmbeddedCount = videoMetadata?.subtitle_tracks?.length || 0;
+      const audioTracks = payload?.audio_tracks || [];
+      const subtitleTracks = payload?.subtitle_tracks || [];
+      videoMetadata = {
+        audio_tracks: audioTracks,
+        subtitle_tracks: subtitleTracks,
+      };
+      const audioIdx = audioTracks.findIndex(t => t.selected);
+      if (audioIdx >= 0) selectedAudioTrack = audioIdx;
+      if (!loadingSubtitle) {
+        const subIdx = subtitleTracks.findIndex(t => t.selected);
+        if (vlcUsingOverlaySub) {
+          // Keep the external/file subtitle selected in the menu and adjust if embedded count shifted
+          if (selectedSubtitleTrack >= prevEmbeddedCount) {
+            selectedSubtitleTrack += subtitleTracks.length - prevEmbeddedCount;
+          }
+        } else if (subIdx >= 0) {
+          selectedSubtitleTrack = subIdx;
+        } else if (selectedSubtitleTrack < prevEmbeddedCount) {
+          selectedSubtitleTrack = -1;
+        }
+      }
+    } else if (type === "chapters") {
+      const raw = Array.isArray(payload?.chapters) ? payload.chapters : [];
+      chapters = raw.map((ch, i) => ({
+        ...ch,
+        start_time: ch.time ?? ch.start_time ?? 0,
+        index: i,
+      }));
+    } else if (type === "eof") {
+      playing = false;
+      if (!autoplayNextEpisode || !hasNextEpisode) return;
+      checkStreamError().then(() => {
+        if (loadingPhase !== "error") goToNextEpisode();
+      });
+    } else if (type === "error") {
+      playing = false;
+      loadingStatus.status = payload?.message || "VLC playback error";
+      loadingPhase = "error";
+      loading = true;
+      console.error("libVLC playback error:", payload?.message);
+    }
+  }
 
+  // Low-end phones (Unisoc / old Motorola) often can't decode HEVC with MediaCodec in mpv,
+  // so Direct HW gives audio with no picture. Switch this video to libVLC automatically while
+  // keeping Safe SW as a manual option and leaving the saved engine untouched.
+  let hevcFallbackDone = false;
+  async function maybeFallbackHevcToSoftware(tracks) {
+    if (hevcFallbackDone || !isAndroid) return;
+    if (androidVideoMode !== "direct" && androidVideoMode !== "direct_surface") return;
+    let lowEnd = false;
+    try { lowEnd = window.MagnoliaAndroid?.isLowEndHevcDevice?.() === true; } catch {}
+    if (!lowEnd) return;
+    const video = tracks.find(t => t.track_type === "video" && t.selected)
+      || tracks.find(t => t.track_type === "video");
+    if (!/hevc|h\.?265/i.test(video?.codec || "")) return;
+    hevcFallbackDone = true;
+    androidVideoMode = "vlc";
+    if (loading) loadingStatus.status = "Switching HEVC to VLC...";
+    await stopMpvBriefly();
+    await applyAllSubtitleSettingsToMpv();
+    if (src) {
+      window.MagnoliaAndroid?.vlcLoad?.(src, currentTime || 0);
+    }
+    applyVideoZoomToMpv();
+    refreshRendererInfo();
+  }
+
+  async function cycleAndroidVideoMode() {
+    const prev = androidVideoMode;
+    const idx = ANDROID_VIDEO_MODES.indexOf(androidVideoMode);
+    const next = ANDROID_VIDEO_MODES[(idx + 1) % ANDROID_VIDEO_MODES.length];
+    androidVideoMode = next;
+    try {
+      localStorage.setItem("androidVideoMode", next);
+    } catch {}
+    if (next === "vlc") {
+      await stopMpvBriefly();
+      await applyAllSubtitleSettingsToMpv();
+      if (src) {
+        window.MagnoliaAndroid?.vlcLoad?.(src, currentTime || 0);
+      } else {
+        window.MagnoliaAndroid?.vlcSetActive?.(true);
+      }
+      applyVideoZoomToMpv();
+    } else {
+      if (prev === "vlc") {
+        try { window.MagnoliaAndroid?.vlcSetActive?.(false); } catch {}
+      }
+      await invoke("set_android_video_mode", { mode: next }).catch(() => {});
+      if (prev === "vlc" && src) {
+        await invoke("load_file", { path: src, resumePosition: currentTime > 0 ? currentTime : null });
+      }
+      // re-apply the current zoom/aspect for the new engine (native for Direct HW, mpv otherwise)
+      applyVideoZoomToMpv();
+    }
+    refreshRendererInfo();
+  }
+ 
   async function toggleForceStereo() {
     forceStereoAudio = !forceStereoAudio;
     try {
@@ -2487,7 +2889,7 @@ let currentSkipSection = null;
       console.error('failed to save forceStereoAudio:', error);
     }
   }
-
+ 
   function toggleScalingSubmenu(event) {
     showScalingSubmenu = !showScalingSubmenu;
     showAudioSubmenu = false;
@@ -2495,7 +2897,7 @@ let currentSkipSection = null;
     showStatsSubmenu = false;
     showSubtitleSettings = false;
     if (!showScalingSubmenu) return;
-
+ 
     // a real dropdown: drop down from the button, matching its right edge
     const rect = event.currentTarget.getBoundingClientRect();
     scalingSubmenuWidth = rect.width;
@@ -2510,7 +2912,7 @@ let currentSkipSection = null;
       }
     }, 0);
   }
-
+ 
   async function selectVideoScaling(level) {
     videoScaling = level;
     showScalingSubmenu = false;
@@ -2522,7 +2924,7 @@ let currentSkipSection = null;
       console.error('failed to save videoScaling:', error);
     }
   }
-
+ 
   async function toggleSkipPrompts() {
     showSkipPrompts = !showSkipPrompts;
     try {
@@ -2534,12 +2936,12 @@ let currentSkipSection = null;
       console.error('failed to save showSkipPrompts:', error);
     }
   }
-
+ 
   async function goToNextEpisodeMenu() {
     if (seasonNum === null || episodeNum === null) return;
     await openNextEpisode();
   }
-
+ 
   function showShortcutIndicator(type, value, icon, seekAmount = 0, volumeDirection = null) {
     // Clear existing timeouts
     if (indicatorTimeout) clearTimeout(indicatorTimeout);
@@ -2607,6 +3009,100 @@ let currentSkipSection = null;
       }, 200); // Match CSS animation duration
     }, 600);
   }
+ 
+  function handleAndroidBack(event) {
+    if (!isAndroid) return;
+    event?.preventDefault?.();
+ 
+    if (showSubtitleSettings) {
+      showSubtitleSettings = false;
+      return;
+    }
+    if (
+      showZoomSubmenu ||
+      showStatsSubmenu ||
+      showAudioSubmenu ||
+      showSubtitleSubmenu ||
+      showScalingSubmenu
+    ) {
+      showZoomSubmenu = false;
+      showStatsSubmenu = false;
+      showAudioSubmenu = false;
+      showSubtitleSubmenu = false;
+      showScalingSubmenu = false;
+      return;
+    }
+    if (showPlayerMenu || showChaptersMenu) {
+      closeAllMenus();
+      return;
+    }
+    if (showEpisodesPanel) {
+      showEpisodesPanel = false;
+      return;
+    }
+    if (isAndroidTV && showControls) {
+      showControls = false;
+      return;
+    }
+    close();
+  }
+ 
+  function handleAndroidMediaKey(event) {
+    const action = event?.detail;
+    if (!action) return;
+    if (action === "play_pause") {
+      togglePlay();
+      showShortcutIndicator(
+        playing ? "pause" : "play",
+        playing ? "Pause" : "Play",
+        playing ? "ri-pause-fill" : "ri-play-fill"
+      );
+    } else if (action === "play" && !playing) {
+      togglePlay();
+      showShortcutIndicator("play", "Play", "ri-play-fill");
+    } else if (action === "pause" && playing) {
+      togglePlay();
+      showShortcutIndicator("pause", "Pause", "ri-pause-fill");
+    } else if (action === "fast_forward" && isFinite(currentTime) && isFinite(duration)) {
+      const newTime = Math.min(duration, currentTime + SEEK_TIME_LONG);
+      currentTime = newTime;
+      playerSeek(newTime);
+      showShortcutIndicator("seek-forward", "+10s", "ri-speed-fill", 10);
+    } else if (action === "rewind" && isFinite(currentTime)) {
+      const newTime = Math.max(0, currentTime - SEEK_TIME_LONG);
+      currentTime = newTime;
+      playerSeek(newTime);
+      showShortcutIndicator("seek-backward", "-10s", "ri-rewind-fill", -10);
+    } else if (action === "next" && hasNextEpisode) {
+      goToNextEpisode();
+    }
+  }
+ 
+  // D-Pad Left/Right while the progress bar is focused (Android TV). Steps grow
+  // the longer the button is held: 10s, then 30s, then 60s.
+  let tvSeekStreak = 0;
+  let tvSeekLastAt = 0;
+  function handleTvSeek(event) {
+    if (!isFinite(currentTime) || !isFinite(duration) || duration <= 0) return;
+    const now = Date.now();
+    tvSeekStreak = now - tvSeekLastAt < 400 ? tvSeekStreak + 1 : 0;
+    tvSeekLastAt = now;
+    const step = tvSeekStreak < 4 ? 10 : tvSeekStreak < 10 ? 30 : 60;
+    const dir = event.detail?.direction === "left" ? -1 : 1;
+    const newTime = Math.min(duration, Math.max(0, currentTime + dir * step));
+    currentTime = newTime;
+    if (now - lastSeekTime >= 80) {
+      lastSeekTime = now;
+      playerSeek(newTime);
+    }
+    showShortcutIndicator(
+      dir < 0 ? "seek-backward" : "seek-forward",
+      `${dir < 0 ? "-" : "+"}${step}s`,
+      dir < 0 ? "ri-rewind-fill" : "ri-speed-fill",
+      dir * step
+    );
+    scheduleControlsHide();
+  }
 
   function handleKeyPress(event) {
     // Don't handle if user is typing in an input
@@ -2616,13 +3112,72 @@ let currentSkipSection = null;
     ) {
       return;
     }
-
+ 
+    if (isAndroidTV) {
+      const hasOpenOverlay =
+        showPlayerMenu ||
+        showChaptersMenu ||
+        showAudioSubmenu ||
+        showSubtitleSubmenu ||
+        showSubtitleSettings ||
+        showStatsSubmenu ||
+        showZoomSubmenu ||
+        showScalingSubmenu ||
+        showEpisodesPanel;
+ 
+      if (event.key === "ContextMenu") {
+        event.preventDefault();
+        showControls = true;
+        togglePlayerMenu();
+        scheduleControlsHide();
+        return;
+      }
+ 
+      if (showControls || hasOpenOverlay) {
+        // Keep controls alive while navigating menus/buttons with the TV remote,
+        // and let tvNavigation.js move focus with Arrow keys / activate with Enter.
+        scheduleControlsHide();
+        if (
+          event.key === "ArrowUp" ||
+          event.key === "ArrowDown" ||
+          event.key === "ArrowLeft" ||
+          event.key === "ArrowRight" ||
+          event.key === "Enter"
+        ) {
+          return;
+        }
+      } else {
+        // Controls & menus are hidden: direct TV remote playback shortcuts
+        if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+          event.preventDefault();
+          showControls = true;
+          scheduleControlsHide();
+          requestAnimationFrame(() => {
+            document.querySelector(".video-player .play-btn")?.focus();
+          });
+          return;
+        }
+        if (event.key === "Enter") {
+          event.preventDefault();
+          togglePlay();
+          showControls = true;
+          scheduleControlsHide();
+          showShortcutIndicator(
+            playing ? "pause" : "play",
+            playing ? "Pause" : "Play",
+            playing ? "ri-pause-fill" : "ri-play-fill"
+          );
+          return;
+        }
+      }
+    }
+ 
     if (event.key === "Escape" && showEpisodesPanel) {
       event.preventDefault();
       showEpisodesPanel = false;
       return;
     }
-
+ 
     switch (event.key.toLowerCase()) {
       case " ":
       case "k":
@@ -2642,7 +3197,7 @@ let currentSkipSection = null;
           const _now1 = Date.now();
           if (!event.repeat || _now1 - lastSeekTime >= 80) {
             lastSeekTime = _now1;
-            invoke("seek_video", { seconds: newTime }).catch(() => {});
+            playerSeek(newTime);
           }
           showShortcutIndicator("seek-backward", "-5s", "ri-rewind-fill", -5);
         }
@@ -2655,7 +3210,7 @@ let currentSkipSection = null;
           const _now2 = Date.now();
           if (!event.repeat || _now2 - lastSeekTime >= 80) {
             lastSeekTime = _now2;
-            invoke("seek_video", { seconds: newTime }).catch(() => {});
+            playerSeek(newTime);
           }
           showShortcutIndicator("seek-forward", "+5s", "ri-speed-fill", 5);
         }
@@ -2668,7 +3223,7 @@ let currentSkipSection = null;
           const _now3 = Date.now();
           if (!event.repeat || _now3 - lastSeekTime >= 80) {
             lastSeekTime = _now3;
-            invoke("seek_video", { seconds: newTime }).catch(() => {});
+            playerSeek(newTime);
           }
           showShortcutIndicator("seek-backward", "-10s", "ri-rewind-fill", -10);
         }
@@ -2681,7 +3236,7 @@ let currentSkipSection = null;
           const _now4 = Date.now();
           if (!event.repeat || _now4 - lastSeekTime >= 80) {
             lastSeekTime = _now4;
-            invoke("seek_video", { seconds: newTime }).catch(() => {});
+            playerSeek(newTime);
           }
           showShortcutIndicator("seek-forward", "+10s", "ri-speed-fill", 10);
         }
@@ -2785,7 +3340,7 @@ let currentSkipSection = null;
         break;
     }
   }
-
+ 
   async function toggleEpisodesPanel() {
     showEpisodesPanel = !showEpisodesPanel;
     if (showEpisodesPanel) {
@@ -2804,18 +3359,18 @@ let currentSkipSection = null;
       loadEpisodeGroups();
     }
   }
-
+ 
   // brings the episode being played into view when the panel opens
   function scrollToCurrent(node, isCurrent) {
     if (isCurrent) node.scrollIntoView({ block: "center" });
   }
-
+ 
   function formatAirDate(date) {
     const parsed = new Date(date);
     if (isNaN(parsed)) return "";
     return parsed.toLocaleDateString(undefined, { month: "short", day: "numeric" });
   }
-
+ 
   async function loadEpisodeGroups() {
     if (!mediaId || mediaType !== "tv") return;
     try {
@@ -2829,7 +3384,7 @@ let currentSkipSection = null;
       console.error("[episode panel] failed to load episode groups:", e);
     }
   }
-
+ 
   // the episodes to list: a split episode shows once, under its first part
   function listedEpisodes(season, episodes, groups) {
     return (episodes || []).filter((ep) => {
@@ -2837,13 +3392,13 @@ let currentSkipSection = null;
       return !group || (group[0][0] === season && group[0][1] === ep.episode_number);
     });
   }
-
+ 
   // "28-30" for a split episode, "28" otherwise
   function episodeLabel(season, episode, groups) {
     const group = groups[`${season}-${episode}`];
     return group ? `${group[0][1]}-${group[group.length - 1][1]}` : `${episode}`;
   }
-
+ 
   function episodeTitle(season, ep, groups) {
     const group = groups[`${season}-${ep.episode_number}`];
     if (!group) return ep.name || `Episode ${ep.episode_number}`;
@@ -2852,14 +3407,14 @@ let currentSkipSection = null;
       .filter(Boolean);
     return names.join(" / ") || ep.name || `Episode ${ep.episode_number}`;
   }
-
+ 
   // whether the episode being played is this one or shares its file
   function isPlayingEpisode(season, episode, groups) {
     if (season === seasonNum && episode === episodeNum) return true;
     const group = groups[`${season}-${episode}`];
     return !!group && group.some(([s, e]) => s === seasonNum && e === episodeNum);
   }
-
+ 
   async function loadSeasonEpisodes(sNum) {
     if (!mediaId || !sNum) return;
     episodesPanelSeason = sNum;
@@ -2874,13 +3429,13 @@ let currentSkipSection = null;
       loadingEpisodesPanel = false;
     }
   }
-
+ 
   async function playEpisodeFromPanel(targetSeason, targetEpisode) {
     showEpisodesPanel = false;
-
+ 
     // Update progress for current episode before switching
     saveProgress();
-
+ 
     try {
       const plan = await invoke('prepare_saved_playback', {
         mediaId: Number(mediaId),
@@ -2888,7 +3443,7 @@ let currentSkipSection = null;
         season: targetSeason,
         episode: targetEpisode,
       });
-
+ 
       if (plan) {
         dispatch('close');
         const showName= metadata?.name || metadata?.title || title;
@@ -2926,17 +3481,17 @@ let currentSkipSection = null;
       console.error('[episode panel] error switching episode:', err);
     }
   }
-
+ 
   function handleMobileSubtitleResize() {
     clearTimeout(subtitleResizeTimer);
     subtitleResizeTimer = setTimeout(() => {
       applyAllSubtitleSettingsToMpv();
     }, 150);
   }
-
+ 
   onMount(async () => {
     console.log("VideoPlayer mounted");
-    if (isIOS) {
+    if (isIOS || isAndroid) {
       invoke("set_status_bar_hidden", { hidden: true }).catch(() => {});
     }
     
@@ -2955,18 +3510,44 @@ let currentSkipSection = null;
     scalingMode = await invoke('video_scaling_mode').catch(() => null);
     
     // Sync fullscreen state when the native window changes (e.g. macOS green traffic light)
-    if (!isMobile) {
+    if (!isMobile && !isAndroid) {
       const appWindow = getCurrentWindow();
       mpvUnlisteners.push(await appWindow.listen("tauri://resize", syncFullscreenState));
-    } else {
+    } else if (isMobile) {
       window.addEventListener("resize", handleMobileSubtitleResize);
       window.addEventListener("orientationchange", handleMobileSubtitleResize);
+    }
+    if (isAndroid) {
+      window.addEventListener("magnolia-android-back", handleAndroidBack);
+      window.addEventListener("magnolia-media-key", handleAndroidMediaKey);
+      window.addEventListener("magnolia-tv-activity", scheduleControlsHide);
+      window.addEventListener("magnolia-tv-seek", handleTvSeek);
+      window.addEventListener("magnolia-vlc-event", handleVlcEvent);
+      try {
+        const savedMode = localStorage.getItem("androidVideoMode");
+        if (savedMode && ANDROID_VIDEO_MODES.includes(savedMode)) {
+          androidVideoMode = savedMode;
+          if (savedMode === "vlc") {
+            window.MagnoliaAndroid?.vlcSetActive?.(true);
+          } else {
+            window.MagnoliaAndroid?.vlcSetActive?.(false);
+            await invoke("set_android_video_mode", { mode: savedMode }).catch(() => {});
+          }
+        } else {
+          const nativeMode = await invoke("get_android_video_mode").catch(() => "gpu");
+          if (ANDROID_VIDEO_MODES.includes(nativeMode)) {
+            androidVideoMode = nativeMode;
+          }
+        }
+      } catch {}
+      // fresh player = default scaling (the native side keeps the last value otherwise)
+      try { window.MagnoliaAndroid?.setDirectScaling?.("fit", 0, 0, 100); } catch {}
     }
     window.addEventListener("mousemove", handleDrag);
     window.addEventListener("mouseup", stopDrag);
     window.addEventListener("keydown", handleKeyPress);
     window.addEventListener("click", handleGlobalClick);
-
+ 
     // Load global subtitle settings
     const savedSubtitleSettings = localStorage.getItem('subtitleSettings');
     if (savedSubtitleSettings) {
@@ -2985,12 +3566,19 @@ let currentSkipSection = null;
         console.error('Failed to parse saved subtitle settings:', e);
       }
     }
-
+ 
     // Listen to mpv events
     mpvUnlisteners.push(await listen("mpv-progress-update", (event) => {
+      if (isVlcMode()) return;
       handleMpvProgress(event.payload);
     }));
-
+ 
+    if (isAndroid) {
+      mpvUnlisteners.push(await listen("mpv-sub-text", (event) => {
+        androidSubText = typeof event.payload === "string" ? event.payload : "";
+      }));
+    }
+ 
     // the video's pixel size, sent when a file's dimensions are known
     mpvUnlisteners.push(await listen("resize_window", (event) => {
       const [width, height] = event.payload || [];
@@ -3000,18 +3588,20 @@ let currentSkipSection = null;
       videoAspect = aspect;
       if (pipMode) refitPipWindow();
     }));
-
+ 
     mpvUnlisteners.push(await listen("mpv-seekable-ranges", (event) => {
       rawSeekableRanges = event.payload?.ranges || [];
     }));
-
+ 
     mpvUnlisteners.push(await listen("mpv-tracks-update", (event) => {
+      if (isVlcMode()) return;
       const tracks = event.payload.tracks || [];
       const allSubs = tracks.filter(t => t.track_type === "sub");
       // subs loaded from a menu entry stay under that entry instead of listing as tracks of their own
       addedSubTracks = allSubs.filter(t => subtitleSourceUrl(t));
       const subtitleTracks = allSubs.filter(t => !subtitleSourceUrl(t));
       const audioTracks = tracks.filter(t => t.track_type === "audio");
+      maybeFallbackHevcToSoftware(tracks);
       videoMetadata = {
         audio_tracks: audioTracks,
         subtitle_tracks: subtitleTracks,
@@ -3028,8 +3618,9 @@ let currentSkipSection = null;
           : subtitleTracks.indexOf(selectedSub);
       }
     }));
-
+ 
     mpvUnlisteners.push(await listen("mpv-chapters-update", (event) => {
+      if (isVlcMode()) return;
       const raw = Array.isArray(event.payload) ? event.payload : [];
       chapters = raw.map((ch, i) => ({
         ...ch,
@@ -3037,8 +3628,9 @@ let currentSkipSection = null;
         index: i,
       }));
     }));
-
+ 
     mpvUnlisteners.push(await listen("file_loaded", async () => {
+      if (isVlcMode()) return;
       loading = false;
       playing = true;
       loadingPhase = "ready";
@@ -3049,8 +3641,9 @@ let currentSkipSection = null;
         await loadTrackPreferences();
       }, 500);
     }));
-
+ 
     mpvUnlisteners.push(await listen("mpv-end-file", async (event) => {
+      if (isVlcMode()) return;
       playing = false;
       // only a natural end counts, not a stop, an error or a file swap
       if (event.payload?.reason !== "eof" || !autoplayNextEpisode || !hasNextEpisode) return;
@@ -3058,10 +3651,10 @@ let currentSkipSection = null;
       await checkStreamError();
       if (loadingPhase !== "error") goToNextEpisode();
     }));
-
+ 
     // the backend saw playback reach the credits or finish near the end
     mpvUnlisteners.push(await listen("mpv-playback-completed", markCompleted));
-
+ 
     // Periodic skip section check
     skipSectionCheckInterval = setInterval(() => {
       if (currentSkipSection) {
@@ -3076,9 +3669,9 @@ let currentSkipSection = null;
         }
       }
     }, 500);
-
+ 
     fetchEpisodeName();
-
+ 
     // Poll the torrent's piece bitfield so the seek bar can show what's
     // already on disk (the faint layer under mpv's demuxer-cache segments).
     pieceRangeInterval = setInterval(async () => {
@@ -3101,16 +3694,16 @@ let currentSkipSection = null;
         // Torrent not in session yet (still preparing) — keep polling.
       }
     }, 2000);
-
+ 
     if ((handleId !== null && fileIndex !== null) || magnetLink) {
       startStreamProcess();
     } else {
       loading = false;
     }
   });
-
+ 
   onDestroy(async () => {
-    if (isIOS) {
+    if (isIOS || isAndroid) {
       invoke("set_status_bar_hidden", { hidden: false }).catch(() => {});
       if (keepAliveEnabled) {
         invoke("set_background_keep_alive", { enabled: false }).catch(() => {});
@@ -3128,7 +3721,7 @@ let currentSkipSection = null;
     if (skipTimerInterval) clearInterval(skipTimerInterval);
     if (skipSectionCheckInterval) clearInterval(skipSectionCheckInterval);
     skipTimerActive = false;
-
+ 
     window.removeEventListener("mousemove", handleDrag);
     window.removeEventListener("mouseup", stopDrag);
     window.removeEventListener("keydown", handleKeyPress);
@@ -3136,6 +3729,14 @@ let currentSkipSection = null;
     if (isMobile) {
       window.removeEventListener("resize", handleMobileSubtitleResize);
       window.removeEventListener("orientationchange", handleMobileSubtitleResize);
+    }
+    if (isAndroid) {
+      window.removeEventListener("magnolia-android-back", handleAndroidBack);
+      window.removeEventListener("magnolia-media-key", handleAndroidMediaKey);
+      window.removeEventListener("magnolia-tv-activity", scheduleControlsHide);
+      window.removeEventListener("magnolia-tv-seek", handleTvSeek);
+      window.removeEventListener("magnolia-vlc-event", handleVlcEvent);
+      try { window.MagnoliaAndroid?.vlcSetActive?.(false); } catch {}
     }
     clearTimeout(controlsTimeout);
     clearTimeout(indicatorTimeout);
@@ -3151,7 +3752,7 @@ let currentSkipSection = null;
     await invoke("mpv_run_command", { args: ["stop"] }).catch(() => {});
   });
 </script>
-
+ 
 <!-- svelte-ignore a11y-no-static-element-interactions -->
 <div
   class="video-player"
@@ -3167,7 +3768,26 @@ let currentSkipSection = null;
     class="mpv-container"
     on:click={handleVideoSurfaceClick}
   ></div>
-
+ 
+  {#if isAndroid && (androidVideoMode === "direct" || androidVideoMode === "direct_surface" || androidVideoMode === "vlc") && androidOverlaySubText}
+    <div
+      class="android-direct-subtitles"
+      style="
+        bottom: {Math.max(10, Math.round((subtitleSettings?.windowMargin ?? 60) * 0.45))}px;
+        font-family: {previewFontFamily};
+        font-size: {Math.max(14, Math.min(48, Math.round((subtitleSettings?.fontSize || 34) * 0.65)))}px;
+        font-weight: {subtitleSettings?.bold ? 700 : 400};
+        color: {subtitleSettings?.color || '#ffffff'};
+        text-shadow: {previewTextShadow};
+      "
+    >
+      <span
+        class="android-direct-subtitles-text"
+        style="background: {subtitleSettings?.backgroundOpacity > 0 ? hexToRgba(subtitleSettings.backgroundColor, subtitleSettings.backgroundOpacity) : 'transparent'};"
+      >{androidOverlaySubText}</span>
+    </div>
+  {/if}
+ 
   {#if isMobile && !loading}
     <div
       class="center-touch-controls"
@@ -3199,14 +3819,14 @@ let currentSkipSection = null;
       </button>
     </div>
   {/if}
-
+ 
   {#if pipMode && showControls}
     <!-- svelte-ignore a11y-no-static-element-interactions -->
     <div class="pip-drag-strip" data-tauri-drag-region title="Drag to move">
       <span class="pip-drag-grip"></span>
     </div>
   {/if}
-
+ 
   {#if loading}
     <div class="loading-overlay">
       {#if metadata?.backdrop_path}
@@ -3231,14 +3851,14 @@ let currentSkipSection = null;
       </div>
     </div>
   {/if}
-
+ 
   <!-- Buffering indicator -->
   {#if showBufferingIndicator && !loading}
     <div class="buffering-indicator" role="status" aria-label="Buffering" transition:fade={{ duration: 160 }}>
       <div class="buffering-ring"></div>
     </div>
   {/if}
-
+ 
   <div class="player-header" class:visible={showControls}>
     <button class="back-btn" on:click={close} aria-label="Back">
       <i class="ri-arrow-left-line"></i>
@@ -3252,9 +3872,9 @@ let currentSkipSection = null;
       {/if}
     </div>
   </div>
-
+ 
   <!-- SubtitlesOctopus automatically creates and manages its own canvas as a sibling of the video element -->
-
+ 
   <!-- Keyboard shortcut indicator -->
   {#if showIndicator}
     <div class="shortcut-indicator {indicatorType} {indicatorPosition}" class:exiting={isExiting}>
@@ -3270,7 +3890,7 @@ let currentSkipSection = null;
       {/key}
     </div>
   {/if}
-
+ 
   <!-- Skip Section Button -->
   {#if showSkipPrompts && chapters && chapters.length > 0 && currentSkipSection && (skipTimerActive || showControls)}
     <button class="skip-button" on:click={skipSection}>
@@ -3296,7 +3916,7 @@ let currentSkipSection = null;
       {/if}
     </button>
   {/if}
-
+ 
   <!-- Next Episode Button -->
   {#if chapters && chapters.length > 0 && showNextEpisodeButton && seasonNum !== null && episodeNum !== null && hasNextEpisode}
     <button class="skip-button next-episode" on:click={goToNextEpisode}>
@@ -3308,12 +3928,13 @@ let currentSkipSection = null;
       {/if}
     </button>
   {/if}
-
+ 
   <div class="controls" class:visible={showControls}>
     <!-- svelte-ignore a11y-no-static-element-interactions -->
     <div
       class="progress-bar"
       bind:this={progressBar}
+      tabindex={isAndroidTV ? 0 : undefined}
       class:scrubbing={isSeeking}
       on:mousedown={startDrag}
       on:mousemove={handleProgressHover}
@@ -3347,7 +3968,7 @@ let currentSkipSection = null;
         {/each}
       </div>
       <div class="progress-handle" style="left: {playPercent}%"></div>
-
+ 
       <!-- Hover preview tooltip -->
       {#if hoverTime !== null && !isSeeking && !isMobile}
         {@const hoverChapter = chapters
@@ -3362,7 +3983,7 @@ let currentSkipSection = null;
           {/if}
         </div>
       {/if}
-
+ 
       <!-- Seeking preview tooltip -->
       {#if isSeeking}
         {@const seekChapterMatch = chapters
@@ -3383,18 +4004,18 @@ let currentSkipSection = null;
         </div>
       {/if}
     </div>
-
+ 
     <div class="control-buttons">
       <button on:click={handleMobilePlayToggle} class="play-btn" aria-label={playing ? "Pause" : "Play"}>
         <i class={playing ? "ri-pause-fill" : "ri-play-fill"}></i>
       </button>
-
+ 
       <span class="time"
         >{formatTime(currentTime)} / {formatTime(duration)}</span
       >
-
+ 
       <div class="spacer"></div>
-
+ 
       {#if !isMobile}
         <div class="volume-control">
           <button on:click={toggleMute} class="volume-btn control-btn" aria-label={muted ? "Unmute" : "Mute"}>
@@ -3430,7 +4051,7 @@ let currentSkipSection = null;
           </div>
         </div>
       {/if}
-
+ 
       {#if metadata && metadata.seasons && metadata.seasons.length > 0}
         <button
           class="episodes-btn control-btn"
@@ -3441,7 +4062,7 @@ let currentSkipSection = null;
           <i class="ri-film-line"></i>
         </button>
       {/if}
-
+ 
       {#if chapters && chapters.length > 0}
         <div class="player-track-menu-container">
           <button
@@ -3477,7 +4098,7 @@ let currentSkipSection = null;
           {/if}
         </div>
       {/if}
-
+ 
       <div class="player-track-menu-container">
         <button
           on:click={togglePlayerMenu}
@@ -3502,7 +4123,7 @@ let currentSkipSection = null;
                 </button>
               </div>
             {/if}
-
+ 
             <!-- Subtitle Submenu -->
               <div class="submenu-container">
                 <button
@@ -3515,7 +4136,7 @@ let currentSkipSection = null;
                   <i class="ri-arrow-right-s-line"></i>
                 </button>
               </div>
-
+ 
             <!-- Speed -->
             <div class="player-track-option menu-item speed-item">
               <div class="speed-item-header">
@@ -3534,9 +4155,9 @@ let currentSkipSection = null;
                 on:input={(e) => setSpeed(parseFloat(e.target.value))}
               />
             </div>
-
+ 
             <div class="menu-divider"></div>
-
+ 
             <!-- Audio options -->
             <button class="player-track-option menu-item" on:click={toggleForceStereo}>
               <span class="player-track-info">
@@ -3544,7 +4165,21 @@ let currentSkipSection = null;
               </span>
               <span class="menu-toggle-indicator" class:on={forceStereoAudio}></span>
             </button>
-
+ 
+            {#if isAndroid}
+              <button
+                class="player-track-option menu-item"
+                on:click|stopPropagation={cycleAndroidVideoMode}
+              >
+                <span class="player-track-info">
+                  <i class="ri-cpu-line"></i> Video engine
+                </span>
+                <span class="menu-speed-value">
+                  {ANDROID_VIDEO_MODE_LABELS[androidVideoMode] ?? "GPU"}
+                </span>
+              </button>
+            {/if}
+ 
             {#if scalingMode}
               <button
                 class="player-track-option menu-item scaling-item"
@@ -3561,7 +4196,7 @@ let currentSkipSection = null;
                 </span>
               </button>
             {/if}
-
+ 
             <!-- Zoom & Aspect Submenu -->
             <div class="submenu-container">
               <button
@@ -3577,7 +4212,7 @@ let currentSkipSection = null;
                 </span>
               </button>
             </div>
-
+ 
             <!-- Chapter options -->
             {#if chapters && chapters.length > 0}
               <button class="player-track-option menu-item" on:click={toggleHideChapters}>
@@ -3587,9 +4222,9 @@ let currentSkipSection = null;
                 <span class="menu-toggle-indicator" class:on={!hideChapterMarkers}></span>
               </button>
             {/if}
-
+ 
             <!-- Actions -->
-            {#if isIOS}
+            {#if isIOS || isAndroid}
               <button
                 class="player-track-option menu-item"
                 on:click|stopPropagation={toggleKeepAlive}
@@ -3600,7 +4235,7 @@ let currentSkipSection = null;
                 <span class="menu-toggle-indicator" class:on={keepAliveEnabled}></span>
               </button>
             {/if}
-
+ 
             {#if isIOS && src}
               <button
                 class="player-track-option menu-item"
@@ -3618,7 +4253,32 @@ let currentSkipSection = null;
                   <i class="ri-play-circle-line"></i> Open in Outplayer
                 </span>
               </button>
-            {:else if !isMobile}
+            {:else if isAndroid && src}
+              <button
+                class="player-track-option menu-item"
+                on:click|stopPropagation={() => openInAndroidPlayer("vlc")}
+              >
+                <span class="player-track-info">
+                  <i class="ri-external-link-line"></i> Open in VLC
+                </span>
+              </button>
+              <button
+                class="player-track-option menu-item"
+                on:click|stopPropagation={() => openInAndroidPlayer("mx")}
+              >
+                <span class="player-track-info">
+                  <i class="ri-play-circle-line"></i> Open in MX Player
+                </span>
+              </button>
+              <button
+                class="player-track-option menu-item"
+                on:click|stopPropagation={() => openInAndroidPlayer("chooser")}
+              >
+                <span class="player-track-info">
+                  <i class="ri-external-link-line"></i> Open in external player
+                </span>
+              </button>
+            {:else if !isMobile && !isAndroid}
               <button
                 class="player-track-option menu-item"
                 on:click={openInExternalPlayer}
@@ -3628,7 +4288,7 @@ let currentSkipSection = null;
                 </span>
               </button>
             {/if}
-
+ 
             {#if src}
               <button
                 class="player-track-option menu-item"
@@ -3641,7 +4301,7 @@ let currentSkipSection = null;
                 </span>
               </button>
             {/if}
-
+ 
             {#if streamIsTorrent || isLinux}
               <button
                 class="player-track-option menu-item submenu-trigger"
@@ -3655,7 +4315,7 @@ let currentSkipSection = null;
             {/if}
           </div>
         {/if}
-
+ 
         <!-- Zoom & Aspect Submenu (floating) -->
         {#if showZoomSubmenu}
           <div class="submenu zoom-submenu" style="left: {zoomSubmenuX}px; top: {zoomSubmenuY}px;" bind:this={zoomSubmenuElement} out:fly={submenuOut}>
@@ -3664,7 +4324,7 @@ let currentSkipSection = null;
                 <i class="ri-arrow-left-s-line"></i> Zoom & Aspect
               </button>
             {/if}
-
+ 
             <div class="zoom-section">
               <div class="zoom-section-header">
                 <span>Mode</span>
@@ -3704,7 +4364,7 @@ let currentSkipSection = null;
                 </button>
               </div>
             </div>
-
+ 
             <div class="zoom-section">
               <div class="zoom-section-header">
                 <span>Aspect Ratio</span>
@@ -3722,7 +4382,7 @@ let currentSkipSection = null;
                 {/each}
               </div>
             </div>
-
+ 
             <div class="zoom-section">
               <div class="zoom-section-header">
                 <span>Pan & Scan</span>
@@ -3738,7 +4398,7 @@ let currentSkipSection = null;
                 on:input={(e) => setVideoPanscan(e.target.value)}
               />
             </div>
-
+ 
             <div class="zoom-section">
               <div class="zoom-section-header">
                 <span>Custom Zoom</span>
@@ -3754,7 +4414,7 @@ let currentSkipSection = null;
                 on:input={(e) => setVideoZoomPercent(e.target.value)}
               />
             </div>
-
+ 
             <button
               type="button"
               class="zoom-reset-btn"
@@ -3764,7 +4424,7 @@ let currentSkipSection = null;
             </button>
           </div>
         {/if}
-
+ 
         <!-- Statistics Submenu (floating) -->
         {#if showStatsSubmenu}
           <div class="submenu stats-submenu" style="left: {statsSubmenuX}px; top: {statsSubmenuY}px;" bind:this={statsSubmenuElement} out:fly={submenuOut}>
@@ -3777,14 +4437,14 @@ let currentSkipSection = null;
               compact={pipMode || isMobile}
               samples={statSamples}
               stats={streamStats}
-              renderer={isLinux ? rendererInfo : null}
+              renderer={isLinux || isAndroid ? rendererInfo : null}
               torrent={streamIsTorrent}
               {bufferAhead}
               span={STATS_HISTORY}
             />
           </div>
         {/if}
-
+ 
         {#if showScalingSubmenu && scalingMode}
           <div
             class="submenu scaling-dropdown"
@@ -3805,7 +4465,7 @@ let currentSkipSection = null;
             {/each}
           </div>
         {/if}
-
+ 
         <!-- Audio Submenu (floating) -->
         {#if showAudioSubmenu && videoMetadata?.audio_tracks}
           <div class="submenu" style="left: {audioSubmenuX}px; top: {audioSubmenuY}px;" bind:this={audioSubmenuElement} out:fly={submenuOut}>
@@ -3848,7 +4508,7 @@ let currentSkipSection = null;
             {/each}
           </div>
         {/if}
-
+ 
         <!-- Subtitle Submenu (floating) -->
         {#if showSubtitleSubmenu}
           <div class="submenu" class:mobile-submenu-behind={isMobile && showSubtitleSettings} style="left: {subtitleSubmenuX}px; top: {subtitleSubmenuY}px;" bind:this={subtitleSubmenuElement} out:fly={submenuOut}>
@@ -3893,7 +4553,7 @@ let currentSkipSection = null;
               </button>
             {/if}
             <div class="menu-divider"></div>
-
+ 
             <button
               class="player-track-option menu-item"
               class:active={selectedSubtitleTrack === -1}
@@ -3954,10 +4614,29 @@ let currentSkipSection = null;
                 {/if}
               </button>
             {/if}
+            {#if loadedFileSubtitles.length > 0}
+              {#each loadedFileSubtitles as track, i}
+                {@const trackIndex = fileTrackIndex(i)}
+                <button
+                  class="player-track-option menu-item"
+                  class:active={selectedSubtitleTrack === trackIndex}
+                  on:click={() => selectSubtitle(track, trackIndex)}
+                  disabled={loadingSubtitle && selectedSubtitleTrack !== trackIndex}
+                >
+                  <span class="player-track-info">
+                    <i class="ri-file-text-line" style="color: var(--accent-color); font-size: 14px;"></i>
+                    <span class="player-track-lang">{track.title}</span>
+                  </span>
+                  <span class="player-track-badge local-badge">{track.ext}</span>
+                  {#if loadingSubtitle && selectedSubtitleTrack === trackIndex}
+                    <span class="loading-spinner-small"></span>
+                  {/if}
+                </button>
+              {/each}
+            {/if}
             {#if externalSubtitles.length > 0}
-              {@const embeddedCount = videoMetadata?.subtitle_tracks?.length || 0}
               {#each externalSubtitles as track, i}
-                {@const trackIndex = embeddedCount + (localSubtitlePath ? 1 : 0) + i}
+                {@const trackIndex = externalTrackIndex(i)}
                 <button
                   class="player-track-option menu-item"
                   class:active={selectedSubtitleTrack === trackIndex}
@@ -3989,7 +4668,7 @@ let currentSkipSection = null;
             {/if}
           </div>
         {/if}
-
+ 
         <!-- Subtitle Settings Submenu -->
         {#if showSubtitleSettings}
           <div class="submenu settings-submenu" style="left: {subtitleSettingsX}px; top: {subtitleSettingsY}px;" bind:this={subtitleSettingsElement} out:fly={submenuOut}>
@@ -4017,7 +4696,7 @@ let currentSkipSection = null;
               <!-- svelte-ignore a11y-no-static-element-interactions -->
               <div class="settings-preview-attribution" on:click={openAttributionLink}>{@html subtitlePreviewBg.attribution}</div>
             {/if}
-
+ 
             <div class="settings-group">
               <label>Font</label>
               <div class="settings-controls-wrapper">
@@ -4047,7 +4726,7 @@ let currentSkipSection = null;
                 </button>
               </div>
             </div>
-
+ 
             <div class="settings-group">
               <label>Size</label>
               <div class="settings-controls-wrapper">
@@ -4078,7 +4757,7 @@ let currentSkipSection = null;
                 </button>
               </div>
             </div>
-
+ 
             <div class="settings-group">
               <label>Outline</label>
               <div class="settings-controls-wrapper">
@@ -4103,7 +4782,7 @@ let currentSkipSection = null;
                 </button>
               </div>
             </div>
-
+ 
             <div class="settings-group">
               <label>Background</label>
               <div class="settings-controls-wrapper">
@@ -4128,7 +4807,7 @@ let currentSkipSection = null;
                 </button>
               </div>
             </div>
-
+ 
             <div class="settings-group">
               <label>Offset</label>
               <div class="settings-controls-wrapper">
@@ -4148,7 +4827,7 @@ let currentSkipSection = null;
                 </button>
               </div>
             </div>
-
+ 
             <div class="settings-group">
               <label>Position</label>
               <div class="settings-controls-wrapper">
@@ -4162,7 +4841,7 @@ let currentSkipSection = null;
                 </button>
               </div>
             </div>
-
+ 
             <div class="settings-group">
               <label title="Apply these styles even to subtitles with their own styling (ASS)">Override styled subs</label>
               <div class="settings-controls-wrapper">
@@ -4183,8 +4862,8 @@ let currentSkipSection = null;
           </div>
         {/if}
       </div>
-
-      {#if !isMobile}
+ 
+      {#if !isMobile && !isAndroid}
         {#if pipMode}
           <button
             on:click={togglePipAlwaysOnTop}
@@ -4195,7 +4874,7 @@ let currentSkipSection = null;
             <i class={pipAlwaysOnTop ? "ri-pushpin-fill" : "ri-pushpin-line"}></i>
           </button>
         {/if}
-
+ 
         <button
           on:click={togglePip}
           class="pip-toggle-btn control-btn"
@@ -4204,7 +4883,7 @@ let currentSkipSection = null;
         >
           <i class={pipMode ? "ri-picture-in-picture-exit-line" : "ri-picture-in-picture-line"}></i>
         </button>
-
+ 
         <button on:click={toggleFullscreen} class="fullscreen-btn control-btn" aria-label={fullscreen ? "Exit fullscreen" : "Fullscreen"}>
           <i class={fullscreen ? "ri-fullscreen-exit-line" : "ri-fullscreen-line"}
           ></i>
@@ -4212,7 +4891,7 @@ let currentSkipSection = null;
       {/if}
     </div>
   </div>
-
+ 
   <!-- Episodes Panel -->
   {#if showEpisodesPanel && metadata && metadata.seasons}
     {@const panelSeasons = metadata.seasons.filter(s => s.season_number > 0)}
@@ -4231,7 +4910,7 @@ let currentSkipSection = null;
           <i class="ri-close-line"></i>
         </button>
       </div>
-
+ 
       <!-- Season tabs -->
       {#if panelSeasons.length > 1}
         <div class="episodes-season-tabs" role="tablist">
@@ -4246,7 +4925,7 @@ let currentSkipSection = null;
           {/each}
         </div>
       {/if}
-
+ 
       <!-- Episode grid -->
       <div class="episodes-list-scroll">
         {#if loadingEpisodesPanel}
@@ -4319,7 +4998,7 @@ let currentSkipSection = null;
       </div>
     </div>
   {/if}
-
+ 
   <!-- External Player Overlay -->
   {#if playingInExternal}    <div class="external-player-overlay">
       <div class="external-player-content">
@@ -4338,5 +5017,6 @@ let currentSkipSection = null;
     </div>
   {/if}
 </div>
-
+ 
 <!-- styles moved to src/styles/main.css -->
+ 
