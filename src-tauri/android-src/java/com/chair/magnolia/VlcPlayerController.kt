@@ -3,6 +3,7 @@ package com.chair.magnolia
 import android.app.Activity
 import android.net.Uri
 import android.os.Handler
+import android.provider.OpenableColumns
 import android.os.Looper
 import android.util.Log
 import android.view.TextureView
@@ -345,12 +346,49 @@ class VlcPlayerController(
         emitTracks()
     }
 
+    private fun stageContentUriToCache(uriStr: String): File? {
+        return try {
+            val uri = Uri.parse(uriStr)
+            var name = "external_sub.srt"
+            activity.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        val candidate = cursor.getString(idx)?.trim()
+                        if (!candidate.isNullOrEmpty()) {
+                            name = candidate.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                        }
+                    }
+                }
+            }
+            val subDir = File(activity.cacheDir, "vlc_subs").apply { mkdirs() }
+            val outFile = File(subDir, "${System.currentTimeMillis()}_$name")
+            activity.contentResolver.openInputStream(uri)?.use { input ->
+                outFile.outputStream().use { output -> input.copyTo(output) }
+            } ?: return null
+            outFile
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed to stage content:// subtitle URI", t)
+            null
+        }
+    }
+
     fun addExternalSubtitle(pathOrUrl: String) {
         val mp = mediaPlayer ?: return
-        val uri = if (pathOrUrl.startsWith("http://") || pathOrUrl.startsWith("https://")) {
-            Uri.parse(pathOrUrl)
-        } else {
-            Uri.fromFile(File(pathOrUrl))
+        val uri = when {
+            pathOrUrl.startsWith("http://") || pathOrUrl.startsWith("https://") -> {
+                Uri.parse(pathOrUrl)
+            }
+            pathOrUrl.startsWith("content://") -> {
+                val staged = stageContentUriToCache(pathOrUrl)
+                if (staged != null) Uri.fromFile(staged) else Uri.parse(pathOrUrl)
+            }
+            pathOrUrl.startsWith("file://") -> {
+                Uri.parse(pathOrUrl)
+            }
+            else -> {
+                Uri.fromFile(File(pathOrUrl))
+            }
         }
         mp.addSlave(IMedia.Slave.Type.Subtitle, uri, true)
     }
