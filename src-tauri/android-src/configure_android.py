@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Configure generated Tauri Android project for libmpv, Android TV Leanback,
+"""Configure generated Tauri Android project for libmpv, libVLC, Android TV Leanback,
 Keep Alive foreground service, external players, and rustls-platform-verifier."""
 
 import pathlib
@@ -202,7 +202,7 @@ def patch_gradle() -> None:
         assert "dependencies {" in txt, "Missing dependencies block in app/build.gradle.kts"
         txt = txt.replace(
             "dependencies {",
-            f'repositories {{\n    maven {{ url = uri("{repo_url}") }}\n}}\n\ndependencies {{',
+            f'repositories {{\n    mavenCentral()\n    maven {{ url = uri("{repo_url}") }}\n}}\n\ndependencies {{',
             1,
         )
 
@@ -210,6 +210,11 @@ def patch_gradle() -> None:
     if "org.rustls:rustls-platform-verifier" not in txt:
         assert "dependencies {" in txt, "Missing dependencies block in app/build.gradle.kts"
         txt = txt.replace("dependencies {", f"dependencies {{\n{dep_line}", 1)
+
+    vlc_dep_line = '    implementation("org.videolan.android:libvlc-all:3.6.0")'
+    if "org.videolan.android:libvlc-all" not in txt:
+        assert "dependencies {" in txt, "Missing dependencies block in app/build.gradle.kts"
+        txt = txt.replace("dependencies {", f"dependencies {{\n{vlc_dep_line}", 1)
 
     app_gradle.write_text(txt, encoding="utf-8")
     print("Patched app/build.gradle.kts")
@@ -219,14 +224,23 @@ def patch_gradle() -> None:
     existing_pg = proguard_path.read_text(encoding="utf-8") if proguard_path.exists() else ""
     extra_rules = (
         "\n-keep, includedescriptorclasses class org.rustls.platformverifier.** { *; }\n"
+        "-keep class org.videolan.libvlc.** { *; }\n"
         "-keep class com.chair.magnolia.MagnoliaBridge { *; }\n"
         "-keep class com.chair.magnolia.MagnoliaKeepAliveService { *; }\n"
+        "-keep class com.chair.magnolia.VlcPlayerController { *; }\n"
         "-keep class com.chair.magnolia.MainActivity$MagnoliaWebInterface { *; }\n"
         "-keepclassmembers class * { @android.webkit.JavascriptInterface <methods>; }\n"
     )
     if "org.rustls.platformverifier" not in existing_pg:
         proguard_path.write_text(existing_pg + extra_rules, encoding="utf-8")
         print("Updated proguard-rules.pro")
+    elif "org.videolan.libvlc" not in existing_pg:
+        vlc_rules = (
+            "\n-keep class org.videolan.libvlc.** { *; }\n"
+            "-keep class com.chair.magnolia.VlcPlayerController { *; }\n"
+        )
+        proguard_path.write_text(existing_pg + vlc_rules, encoding="utf-8")
+        print("Added libVLC rules to proguard-rules.pro")
 
 
 def main() -> None:
