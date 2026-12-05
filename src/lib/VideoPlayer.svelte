@@ -195,6 +195,8 @@ import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTV
   let chapters = [];
   let externalSubtitles = [];
   let localSubtitlePath = null;
+  let loadedFileSubtitles = [];
+  let vlcUsingOverlaySub = false;
   // source url -> file loaded into mpv, so a loaded sub shows as its menu entry instead of a new track
   let subtitleFiles = new Map();
   let addedSubTracks = [];
@@ -363,13 +365,33 @@ import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTV
     return null;
   }
  
-  // menu order is embedded tracks, then the local pack, then online subs
-  function externalTrackIndex(i) {
+  function displaySubtitleFileName(path) {
+    let raw = String(path || "");
+    try { raw = decodeURIComponent(raw); } catch {}
+    raw = raw.split("?")[0];
+    const name = raw.split(/[\/]/).pop() || "Subtitle file";
+    return name;
+  }
+
+  function subtitleFileBadge(path) {
+    const clean = displaySubtitleFileName(path);
+    const m = clean.match(/\.([a-z0-9]{2,5})$/i);
+    return m ? m[1].toUpperCase() : "FILE";
+  }
+
+  // menu order is embedded tracks, then the local pack, then loaded files, then online subs
+  function fileTrackIndex(i) {
     return (videoMetadata?.subtitle_tracks?.length || 0) + (localSubtitlePath ? 1 : 0) + i;
+  }
+
+  function externalTrackIndex(i) {
+    return (videoMetadata?.subtitle_tracks?.length || 0) + (localSubtitlePath ? 1 : 0) + loadedFileSubtitles.length + i;
   }
  
   function menuIndexForSource(url) {
     if (url === localSubtitlePath) return videoMetadata?.subtitle_tracks?.length || 0;
+    const fileIdx = loadedFileSubtitles.findIndex(s => s.url === url);
+    if (fileIdx >= 0) return fileTrackIndex(fileIdx);
     const i = externalSubtitles.findIndex(s => s.url === url);
     return i >= 0 ? externalTrackIndex(i) : -1;
   }
@@ -850,6 +872,8 @@ let currentSkipSection = null;
     if (resumePosition !== null) hasSeekedToInitial = true;
     if (isVlcMode()) {
       chapters = [];
+      loadedFileSubtitles = [];
+      vlcUsingOverlaySub = false;
       loadingStatus.status = "Starting VLC...";
       await stopMpvBriefly();
       await applyAllSubtitleSettingsToMpv();
@@ -2153,21 +2177,32 @@ let currentSkipSection = null;
     loadingSubtitle = true;
     try {
       if (isVlcMode()) {
-        if (track.source === "local" || (track.url && /^https?:/i.test(track.url))) {
-          const path = track.source === "local"
+        if (track.source === "file" || track.source === "local" || (track.url && /^https?:/i.test(track.url))) {
+          const path = (track.source === "file" || track.source === "local")
             ? track.url
             : (subtitleFiles.get(track.url) || await invoke("download_subtitle", { url: track.url }));
           subtitleFiles.set(track.url, path);
-          const isStyledAss = /\.(ass|ssa)$/i.test(path) && !subtitleSettings.overrideAssStyles;
+          const isStyledAss = /\.(ass|ssa)$/i.test(displaySubtitleFileName(path)) && !subtitleSettings.overrideAssStyles;
           if (isStyledAss) {
+            vlcUsingOverlaySub = false;
             androidParsedSubCues = [];
             window.MagnoliaAndroid?.vlcAddSubtitle?.(path);
           } else {
-            window.MagnoliaAndroid?.vlcSetSubtitleTrack?.(-1);
+            vlcUsingOverlaySub = true;
             await loadAndroidParsedSubCues(path);
+            if (androidParsedSubCues.length > 0) {
+              window.MagnoliaAndroid?.vlcSetSubtitleTrack?.(-1);
+            } else {
+              // Fallback to native libVLC rendering if cue parsing returned nothing (e.g. binary .sub or content:// URI)
+              vlcUsingOverlaySub = false;
+              window.MagnoliaAndroid?.vlcAddSubtitle?.(path);
+            }
           }
-          selectedSubtitleLanguage = track.source === "local" ? null : (track.lang || track.language);
+          selectedSubtitleLanguage = (track.source === "file" || track.source === "local")
+            ? null
+            : (track.lang || track.language);
         } else {
+          vlcUsingOverlaySub = false;
           androidParsedSubCues = [];
           const subTrack = videoMetadata?.subtitle_tracks?.[trackIndex];
           if (subTrack) {
@@ -2212,21 +2247,29 @@ let currentSkipSection = null;
     if (!selected) return;
     const path = normalizeDialogPath(selected);
     if (!path) return;
+    if (isVlcMode()) {
+      let existingIdx = loadedFileSubtitles.findIndex(t => t.url === path);
+      if (existingIdx < 0) {
+        loadedFileSubtitles = [
+          ...loadedFileSubtitles,
+          {
+            source: "file",
+            url: path,
+            title: displaySubtitleFileName(path),
+            ext: subtitleFileBadge(path),
+            lang: null,
+            language: null,
+          },
+        ];
+        existingIdx = loadedFileSubtitles.length - 1;
+      }
+      await selectSubtitle(loadedFileSubtitles[existingIdx], fileTrackIndex(existingIdx));
+      return;
+    }
     loadingSubtitle = true;
     try {
-      if (isVlcMode()) {
-        const isStyledAss = /\.(ass|ssa)$/i.test(path) && !subtitleSettings.overrideAssStyles;
-        if (isStyledAss) {
-          androidParsedSubCues = [];
-          window.MagnoliaAndroid?.vlcAddSubtitle?.(path);
-        } else {
-          window.MagnoliaAndroid?.vlcSetSubtitleTrack?.(-1);
-          await loadAndroidParsedSubCues(path);
-        }
-      } else {
-        await loadAndroidParsedSubCues(path);
-        await invoke("mpv_run_command", { args: ["sub-add", path, "select"] });
-      }
+      await loadAndroidParsedSubCues(path);
+      await invoke("mpv_run_command", { args: ["sub-add", path, "select"] });
     } catch (e) {
       console.error("Failed to load subtitle file:", e);
     } finally {
@@ -2238,6 +2281,7 @@ let currentSkipSection = null;
     selectedSubtitleTrack = -1;
     selectedSubtitleLanguage = null;
     loadingSubtitle = false;
+    vlcUsingOverlaySub = false;
     androidParsedSubCues = [];
     androidSubText = "";
     if (isVlcMode()) {
@@ -2735,6 +2779,7 @@ let currentSkipSection = null;
         loadTrackPreferences();
       }, 400);
     } else if (type === "tracks") {
+      const prevEmbeddedCount = videoMetadata?.subtitle_tracks?.length || 0;
       const audioTracks = payload?.audio_tracks || [];
       const subtitleTracks = payload?.subtitle_tracks || [];
       videoMetadata = {
@@ -2745,8 +2790,15 @@ let currentSkipSection = null;
       if (audioIdx >= 0) selectedAudioTrack = audioIdx;
       if (!loadingSubtitle) {
         const subIdx = subtitleTracks.findIndex(t => t.selected);
-        if (subIdx >= 0 || androidParsedSubCues.length === 0) {
+        if (vlcUsingOverlaySub) {
+          // Keep the external/file subtitle selected in the menu and adjust if embedded count shifted
+          if (selectedSubtitleTrack >= prevEmbeddedCount) {
+            selectedSubtitleTrack += subtitleTracks.length - prevEmbeddedCount;
+          }
+        } else if (subIdx >= 0) {
           selectedSubtitleTrack = subIdx;
+        } else if (selectedSubtitleTrack < prevEmbeddedCount) {
+          selectedSubtitleTrack = -1;
         }
       }
     } else if (type === "chapters") {
@@ -4562,10 +4614,29 @@ let currentSkipSection = null;
                 {/if}
               </button>
             {/if}
+            {#if loadedFileSubtitles.length > 0}
+              {#each loadedFileSubtitles as track, i}
+                {@const trackIndex = fileTrackIndex(i)}
+                <button
+                  class="player-track-option menu-item"
+                  class:active={selectedSubtitleTrack === trackIndex}
+                  on:click={() => selectSubtitle(track, trackIndex)}
+                  disabled={loadingSubtitle && selectedSubtitleTrack !== trackIndex}
+                >
+                  <span class="player-track-info">
+                    <i class="ri-file-text-line" style="color: var(--accent-color); font-size: 14px;"></i>
+                    <span class="player-track-lang">{track.title}</span>
+                  </span>
+                  <span class="player-track-badge local-badge">{track.ext}</span>
+                  {#if loadingSubtitle && selectedSubtitleTrack === trackIndex}
+                    <span class="loading-spinner-small"></span>
+                  {/if}
+                </button>
+              {/each}
+            {/if}
             {#if externalSubtitles.length > 0}
-              {@const embeddedCount = videoMetadata?.subtitle_tracks?.length || 0}
               {#each externalSubtitles as track, i}
-                {@const trackIndex = embeddedCount + (localSubtitlePath ? 1 : 0) + i}
+                {@const trackIndex = externalTrackIndex(i)}
                 <button
                   class="player-track-option menu-item"
                   class:active={selectedSubtitleTrack === trackIndex}
