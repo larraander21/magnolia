@@ -99,9 +99,11 @@ static void bind_surface_to_mpv_locked(void) {
         mpv_set_property_string(g_mpv_ctx, "gpu-api", "opengl");
         mpv_set_property_string(g_mpv_ctx, "gpu-context", "android");
         mpv_set_property_string(g_mpv_ctx, "opengl-es", "yes");
-        /* gpu-dumb-mode turned off in Safe SW: the dumb path skips the renderer's
-         * fast paths and made 1080p crawl. Kept on only for GPU mode's old behavior. */
-        mpv_set_property_string(g_mpv_ctx, "gpu-dumb-mode", "no");
+        mpv_set_property_string(
+            g_mpv_ctx,
+            "gpu-dumb-mode",
+            g_video_mode == VIDEO_MODE_SOFTWARE ? "yes" : "no"
+        );
         mpv_set_property_string(g_mpv_ctx, "fbo-format", "rgba8");
         mpv_set_property_string(g_mpv_ctx, "opengl-pbo", "no");
         mpv_set_property_string(g_mpv_ctx, "dither-depth", "no");
@@ -116,6 +118,19 @@ static void bind_surface_to_mpv_locked(void) {
             g_mpv_ctx,
             "vd-lavc-fast",
             g_video_mode == VIDEO_MODE_SOFTWARE ? "yes" : "no"
+        );
+        /* Safe SW: let the decoder write frames straight into the renderer's buffers (no extra
+         * copy) and drop late frames instead of stalling the whole pipeline. The non-software
+         * values are mpv's defaults, so GPU mode behaves as before. */
+        mpv_set_property_string(
+            g_mpv_ctx,
+            "vd-lavc-dr",
+            g_video_mode == VIDEO_MODE_SOFTWARE ? "yes" : "auto"
+        );
+        mpv_set_property_string(
+            g_mpv_ctx,
+            "framedrop",
+            g_video_mode == VIDEO_MODE_SOFTWARE ? "decoder+vo" : "vo"
         );
         mpv_set_property_string(
             g_mpv_ctx,
