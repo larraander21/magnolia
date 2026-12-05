@@ -152,6 +152,16 @@ object MagnoliaBridge {
     // Re-post with short delays because Android ignores hide() while the shade
     // is still animating closed on focus return.
     @JvmStatic
+    fun scheduleImmersiveRecheck() {
+        if (!isImmersive) return
+        val activity = activityRef?.get() ?: return
+        val decor = activity.window?.decorView ?: return
+        for (delay in longArrayOf(200L, 700L, 1500L)) {
+            decor.postDelayed({
+                if (isImmersive) applySystemBarsVisibility(activity, true)
+            }, delay)
+        }
+    }
     fun reapplyImmersive() {
         if (!isImmersive) return
         val activity = activityRef?.get() ?: return
