@@ -48,9 +48,18 @@ class MainActivity : TauriActivity() {
     // much sharper than a TextureView when zooming). Everything else keeps the TextureView.
     private var mpvSurfaceView: SurfaceView? = null
     private var surfaceViewActive: Boolean = false
+    // Use TextureViews (not SurfaceViews) for libVLC so video & subtitles render cleanly
+    // inside the normal View hierarchy underneath the transparent WebView (essential on
+    // Unisoc / Motorola devices where SurfaceView behind WebView shows no video).
+    private var vlcVideoTextureView: TextureView? = null
+    private var vlcSubTextureView: TextureView? = null
+    private var vlcController: VlcPlayerController? = null
+    private var vlcActive: Boolean = false
     private var activeWebView: WebView? = null
     private var isTvDevice: Boolean = false
     private var directVideoMode: Boolean = false
+    // Unisoc/old Motorola class devices: their MediaCodec often can't decode HEVC (x265)
+    private var lowEndHevcDevice: Boolean = false
     // "Direct HW+": draw the Direct HW video into a SurfaceView on any device
     private var surfaceMode: Boolean = false
     private var videoWidth: Int = 0
@@ -65,6 +74,77 @@ class MainActivity : TauriActivity() {
     private var pendingFolderCallback: ((Uri?) -> Unit)? = null
 
     inner class MagnoliaWebInterface {
+        @JavascriptInterface
+        fun isLowEndHevcDevice(): Boolean = lowEndHevcDevice
+
+        @JavascriptInterface
+        fun vlcSetActive(active: Boolean) {
+            runOnUiThread { setVlcActiveOnUiThread(active) }
+        }
+
+        @JavascriptInterface
+        fun vlcLoad(url: String, startSeconds: Double) {
+            runOnUiThread {
+                setVlcActiveOnUiThread(true)
+                vlcController?.load(url, startSeconds)
+            }
+        }
+
+        @JavascriptInterface
+        fun vlcTogglePlay() {
+            runOnUiThread { vlcController?.togglePlay() }
+        }
+
+        @JavascriptInterface
+        fun vlcPause() {
+            runOnUiThread { vlcController?.pause() }
+        }
+
+        @JavascriptInterface
+        fun vlcStop() {
+            runOnUiThread { vlcController?.stop() }
+        }
+
+        @JavascriptInterface
+        fun vlcSeek(seconds: Double) {
+            runOnUiThread { vlcController?.seek(seconds) }
+        }
+
+        @JavascriptInterface
+        fun vlcSetRate(rate: Float) {
+            runOnUiThread { vlcController?.setRate(rate) }
+        }
+
+        @JavascriptInterface
+        fun vlcSetVolume(percent: Int) {
+            runOnUiThread { vlcController?.setVolume(percent) }
+        }
+
+        @JavascriptInterface
+        fun vlcSetAudioTrack(id: Int) {
+            runOnUiThread { vlcController?.setAudioTrack(id) }
+        }
+
+        @JavascriptInterface
+        fun vlcSetSubtitleTrack(id: Int) {
+            runOnUiThread { vlcController?.setSubtitleTrack(id) }
+        }
+
+        @JavascriptInterface
+        fun vlcAddSubtitle(path: String) {
+            runOnUiThread { vlcController?.addExternalSubtitle(path) }
+        }
+
+        @JavascriptInterface
+        fun vlcSetSubtitleDelay(seconds: Double) {
+            runOnUiThread { vlcController?.setSubtitleDelay(seconds) }
+        }
+
+        @JavascriptInterface
+        fun vlcSetSubtitleSettings(settingsJson: String) {
+            runOnUiThread { vlcController?.updateSubtitleSettings(settingsJson) }
+        }
+
                 @JavascriptInterface
         fun setDirectScaling(mode: String, panscan: Double, aspect: Double, zoomPercent: Int) {
             runOnUiThread {
@@ -233,6 +313,7 @@ class MainActivity : TauriActivity() {
         // TauriActivity/WryActivity launches Rust setup() and any HTTPS calls.
         isTvDevice = detectAndroidTv()
         directVideoMode = detectPreferDirectMediaCodec()
+        lowEndHevcDevice = directVideoMode
         MagnoliaBridge.initNative(this, applicationContext, isTvDevice, directVideoMode)
 
         folderPickerLauncher = registerForActivityResult(
@@ -331,8 +412,45 @@ class MainActivity : TauriActivity() {
             view.isFocusable = true
             view.isFocusableInTouchMode = true
 
+            val vlcVidView = TextureView(this).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    Gravity.CENTER
+                )
+                isOpaque = true
+                visibility = View.GONE
+                isFocusable = false
+                isFocusableInTouchMode = false
+                isClickable = false
+            }
+            val vlcSubView = TextureView(this).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    Gravity.CENTER
+                )
+                // Translucent TextureView sits above VLC video and below the transparent WebView
+                isOpaque = false
+                visibility = View.GONE
+                isFocusable = false
+                isFocusableInTouchMode = false
+                isClickable = false
+            }
+            vlcVideoTextureView = vlcVidView
+            vlcSubTextureView = vlcSubView
+            vlcController = VlcPlayerController(
+                activity = this,
+                videoTextureView = vlcVidView,
+                subTextureView = vlcSubView,
+                webViewProvider = { activeWebView },
+                onVideoSizeChanged = { w, h -> updateVideoLayout(width = w, height = h) }
+            )
+
             container.addView(textureView)
             container.addView(surfaceView)
+            container.addView(vlcVidView)
+            container.addView(vlcSubView)
             container.addView(
                 view,
                 FrameLayout.LayoutParams(
@@ -445,10 +563,12 @@ class MainActivity : TauriActivity() {
 
     override fun onStop() {
         super.onStop()
+        vlcController?.pause()
         MagnoliaBridge.nativeOnAppBackgrounded()
     }
 
     override fun onDestroy() {
+        vlcController?.release()
         MagnoliaBridge.onActivityDestroyed(this)
         super.onDestroy()
     }
@@ -486,8 +606,41 @@ class MainActivity : TauriActivity() {
         return false
     }
 
+    private fun setVlcActiveOnUiThread(active: Boolean) {
+        vlcActive = active
+        if (active) {
+            mpvTextureView?.visibility = View.INVISIBLE
+            mpvSurfaceView?.visibility = View.GONE
+            vlcVideoTextureView?.visibility = View.VISIBLE
+            vlcSubTextureView?.visibility = View.VISIBLE
+            vlcController?.setActive(true)
+            updateVideoLayout()
+        } else {
+            vlcController?.setActive(false)
+            vlcVideoTextureView?.visibility = View.GONE
+            vlcSubTextureView?.visibility = View.GONE
+            val tv = mpvTextureView
+            val sv = mpvSurfaceView
+            val wantSurface = directVideoMode && (isTvDevice || surfaceMode)
+            surfaceViewActive = wantSurface
+            if (wantSurface) {
+                sv?.visibility = View.VISIBLE
+                tv?.visibility = View.INVISIBLE
+            } else {
+                tv?.visibility = View.VISIBLE
+                sv?.visibility = View.GONE
+                val s = mpvSurface
+                if (s != null && s.isValid && tv != null) {
+                    MagnoliaBridge.nativeAttachSurface(s, tv.width, tv.height)
+                }
+            }
+            updateVideoLayout()
+        }
+    }
+
     // Direct HW on a TV uses the SurfaceView; every other case uses the TextureView.
     private fun syncVideoSurface() {
+        if (vlcActive) return
         val tv = mpvTextureView ?: return
         val sv = mpvSurfaceView ?: return
         val want = directVideoMode && (isTvDevice || surfaceMode)
@@ -522,7 +675,8 @@ class MainActivity : TauriActivity() {
 
             val targetW: Int
             val targetH: Int
-            if (!directVideoMode || videoWidth <= 0 || videoHeight <= 0 || cw <= 0 || ch <= 0) {
+            val useDirectLayout = directVideoMode || vlcActive
+            if (!useDirectLayout || videoWidth <= 0 || videoHeight <= 0 || cw <= 0 || ch <= 0) {
                 targetW = FrameLayout.LayoutParams.MATCH_PARENT
                 targetH = FrameLayout.LayoutParams.MATCH_PARENT
             } else {
@@ -563,7 +717,12 @@ class MainActivity : TauriActivity() {
                 targetH = h.toInt().coerceAtLeast(1)
             }
 
-            for (v in listOfNotNull<View>(tv, mpvSurfaceView)) {
+            val targets = if (vlcActive) {
+                listOfNotNull<View>(vlcVideoTextureView)
+            } else {
+                listOfNotNull<View>(tv, mpvSurfaceView)
+            }
+            for (v in targets) {
                 val cur = v.layoutParams as? FrameLayout.LayoutParams
                 if (cur == null || cur.width != targetW || cur.height != targetH || cur.gravity != Gravity.CENTER) {
                     v.layoutParams = FrameLayout.LayoutParams(targetW, targetH, Gravity.CENTER)
