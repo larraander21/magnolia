@@ -849,6 +849,7 @@ let currentSkipSection = null;
     const resumePosition = initialTimestamp > 0 && !hasSeekedToInitial ? initialTimestamp : null;
     if (resumePosition !== null) hasSeekedToInitial = true;
     if (isVlcMode()) {
+      chapters = [];
       loadingStatus.status = "Starting VLC...";
       await stopMpvBriefly();
       await applyAllSubtitleSettingsToMpv();
@@ -2748,6 +2749,13 @@ let currentSkipSection = null;
           selectedSubtitleTrack = subIdx;
         }
       }
+    } else if (type === "chapters") {
+      const raw = Array.isArray(payload?.chapters) ? payload.chapters : [];
+      chapters = raw.map((ch, i) => ({
+        ...ch,
+        start_time: ch.time ?? ch.start_time ?? 0,
+        index: i,
+      }));
     } else if (type === "eof") {
       playing = false;
       if (!autoplayNextEpisode || !hasNextEpisode) return;
@@ -3560,6 +3568,7 @@ let currentSkipSection = null;
     }));
  
     mpvUnlisteners.push(await listen("mpv-chapters-update", (event) => {
+      if (isVlcMode()) return;
       const raw = Array.isArray(event.payload) ? event.payload : [];
       chapters = raw.map((ch, i) => ({
         ...ch,
