@@ -287,6 +287,12 @@ import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTV
   }
  
   async function applyAllSubtitleSettingsToMpv() {
+    if (useVlc) {
+      try {
+        window.MagnoliaAndroid?.vlcSetSubtitleSettings?.(JSON.stringify(subtitleSettings));
+      } catch {}
+      return;
+    }
     const s = subtitleSettings;
     const { fontSize, marginY } = computeEffectiveSubtitleMetrics(s);
     const cmds = [
@@ -393,6 +399,10 @@ import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTV
       }
     }
     if (id == null || tracks.find(t => t.id === id)?.selected) return;
+    if (useVlc) {
+      window.MagnoliaAndroid?.vlcSetAudioTrack?.(Number(id));
+      return;
+    }
     await invoke("mpv_run_command", { args: ["set", "aid", String(id)] }).catch(() => {});
   }
  
@@ -417,11 +427,19 @@ import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTV
  
       if (prefs) {
         if (prefs.subtitle_track_id != null && prefs.subtitle_track_id > 0) {
-          await invoke("mpv_run_command", { args: ["set", "sid", String(prefs.subtitle_track_id)] }).catch(() => {});
+          if (useVlc) {
+            window.MagnoliaAndroid?.vlcSetSubtitleTrack?.(Number(prefs.subtitle_track_id));
+          } else {
+            await invoke("mpv_run_command", { args: ["set", "sid", String(prefs.subtitle_track_id)] }).catch(() => {});
+          }
         }
         if (prefs.subtitle_offset != null) {
           subtitleOffset = prefs.subtitle_offset;
-          await invoke("mpv_set_option_string", { name: "sub-delay", value: String(subtitleOffset) }).catch(() => {});
+          if (useVlc) {
+            window.MagnoliaAndroid?.vlcSetSubtitleDelay?.(subtitleOffset);
+          } else {
+            await invoke("mpv_set_option_string", { name: "sub-delay", value: String(subtitleOffset) }).catch(() => {});
+          }
         }
       }
  
@@ -542,9 +560,13 @@ let currentSkipSection = null;
     .filter((ch) => ch.start_time <= seekPreviewTime)
     .sort((a, b) => b.start_time - a.start_time)[0];
  
-  // Sync mpv volume/mute when changed
-  $: invoke("mpv_set_option_string", { name: "volume", value: String(Math.round(volume * 100)) }).catch(() => {});
-  $: invoke("mpv_set_option_string", { name: "mute", value: muted ? "yes" : "no" }).catch(() => {});
+  // Sync mpv / libVLC volume & mute when changed
+  $: if (useVlc) {
+    try { window.MagnoliaAndroid?.vlcSetVolume?.(muted ? 0 : Math.round(volume * 100)); } catch {}
+  } else {
+    invoke("mpv_set_option_string", { name: "volume", value: String(Math.round(volume * 100)) }).catch(() => {});
+    invoke("mpv_set_option_string", { name: "mute", value: muted ? "yes" : "no" }).catch(() => {});
+  }
  
   // "auto-safe" is mpv's default: only use the layout the output device
   // reports as safe. Setting this reinitialises the audio chain, so the
@@ -555,7 +577,16 @@ let currentSkipSection = null;
   }).catch(() => {});
  
   async function refreshRendererInfo() {
-    rendererInfo = await invoke("video_renderer_info").catch(() => null);
+    const info = await invoke("video_renderer_info").catch(() => null);
+    if (useVlc) {
+      rendererInfo = {
+        renderer: "VLC (libVLC)",
+        gpu: info?.gpu ?? null,
+        hwdec: "MediaCodec / Auto",
+      };
+      return;
+    }
+    rendererInfo = info;
   }
  
   // the decoder can change per file, so refresh while the panel is visible
@@ -729,12 +760,28 @@ let currentSkipSection = null;
     }
   }
  
+  async function playerSeek(seconds) {
+    if (useVlc) {
+      try { window.MagnoliaAndroid?.vlcSeek?.(seconds); } catch {}
+      return;
+    }
+    await invoke("seek_video", { seconds }).catch(e => console.error("seek_video failed:", e));
+  }
+
   async function togglePlay() {
+    if (useVlc) {
+      try { window.MagnoliaAndroid?.vlcTogglePlay?.(); } catch {}
+      return;
+    }
     await invoke("cycle_pause").catch(e => console.error("cycle_pause failed:", e));
   }
  
   async function setSpeed(rate) {
     playbackRate = rate;
+    if (useVlc) {
+      try { window.MagnoliaAndroid?.vlcSetRate?.(rate); } catch {}
+      return;
+    }
     await invoke("mpv_set_option_string", { name: "speed", value: String(rate) }).catch(() => {});
   }
  
@@ -801,6 +848,16 @@ let currentSkipSection = null;
   async function loadIntoPlayer(path) {
     const resumePosition = initialTimestamp > 0 && !hasSeekedToInitial ? initialTimestamp : null;
     if (resumePosition !== null) hasSeekedToInitial = true;
+    if (useVlc) {
+      await invoke("mpv_run_command", { args: ["stop"] }).catch(() => {});
+      await applyAllSubtitleSettingsToMpv();
+      window.MagnoliaAndroid?.vlcLoad?.(path, resumePosition ?? 0);
+      applyVideoZoomToMpv();
+      return;
+    }
+    if (isAndroid) {
+      try { window.MagnoliaAndroid?.vlcSetActive?.(false); } catch {}
+    }
     await invoke("load_file", { path, resumePosition });
   }
  
@@ -926,6 +983,9 @@ let currentSkipSection = null;
     const error = await invoke("get_stream_error", { handleId: Number(handleId) }).catch(() => null);
     if (!error || loadingPhase === "error") return;
     console.error("torrent stopped with an error:", error);
+    if (useVlc) {
+      try { window.MagnoliaAndroid?.vlcStop?.(); } catch {}
+    }
     await invoke("mpv_run_command", { args: ["stop"] }).catch(() => {});
     playing = false;
     loadingStatus.status = describeStreamError(error);
@@ -1202,7 +1262,7 @@ let currentSkipSection = null;
     if (hoverTime !== null && isFinite(duration)) {
       const newTime = Math.min(Math.max(hoverTime, 0), duration);
       currentTime = newTime;
-      invoke("seek_video", { seconds: newTime }).catch(e => console.error("seek_video failed:", e));
+      playerSeek(newTime);
     }
     justSeeked = true;
     setTimeout(() => {
@@ -1235,7 +1295,7 @@ let currentSkipSection = null;
     if (isFinite(targetTime) && isFinite(duration) && duration > 0) {
       const newTime = Math.min(Math.max(targetTime, 0), duration);
       currentTime = newTime;
-      invoke("seek_video", { seconds: newTime }).catch(e => console.error("seek_video failed:", e));
+      playerSeek(newTime);
     }
     hoverTime = null;
     justSeeked = true;
@@ -1509,7 +1569,7 @@ let currentSkipSection = null;
  
   function skipSection() {
     if (currentSkipSection) {
-      invoke("seek_video", { seconds: currentSkipSection.end_time }).catch(e => console.error("seek_video failed:", e));
+      playerSeek(currentSkipSection.end_time);
       showSkipButton = false;
       skipTimerActive = false;
       currentSkipSection = null;
@@ -1693,7 +1753,7 @@ let currentSkipSection = null;
     const maxTime = isFinite(duration) && duration > 0 ? duration : currentTime + Math.max(0, delta);
     const newTime = Math.min(Math.max(0, currentTime + delta), maxTime);
     currentTime = newTime;
-    invoke("seek_video", { seconds: newTime }).catch(e => console.error("seek_video failed:", e));
+    playerSeek(newTime);
     showShortcutIndicator(
       delta < 0 ? "seek-backward" : "seek-forward",
       `${delta > 0 ? "+" : ""}${delta}s`,
@@ -2036,7 +2096,11 @@ let currentSkipSection = null;
     selectedAudioTrack = index;
     loadingAudio = true;
     try {
-      await invoke("mpv_run_command", { args: ["set", "aid", String(track.id)] });
+      if (useVlc) {
+        window.MagnoliaAndroid?.vlcSetAudioTrack?.(Number(track.id));
+      } else {
+        await invoke("mpv_run_command", { args: ["set", "aid", String(track.id)] });
+      }
       if (track.lang) localStorage.setItem('lastAudioLanguage', track.lang);
     } catch (e) {
       console.error("Failed to switch audio track:", e);
@@ -2081,7 +2145,30 @@ let currentSkipSection = null;
     selectedSubtitleTrack = trackIndex;
     loadingSubtitle = true;
     try {
-      if (track.source === "local") {
+      if (useVlc) {
+        if (track.source === "local" || (track.url && /^https?:/i.test(track.url))) {
+          const path = track.source === "local"
+            ? track.url
+            : (subtitleFiles.get(track.url) || await invoke("download_subtitle", { url: track.url }));
+          subtitleFiles.set(track.url, path);
+          const isStyledAss = /\.(ass|ssa)$/i.test(path) && !subtitleSettings.overrideAssStyles;
+          if (isStyledAss) {
+            androidParsedSubCues = [];
+            window.MagnoliaAndroid?.vlcAddSubtitle?.(path);
+          } else {
+            window.MagnoliaAndroid?.vlcSetSubtitleTrack?.(-1);
+            await loadAndroidParsedSubCues(path);
+          }
+          selectedSubtitleLanguage = track.source === "local" ? null : (track.lang || track.language);
+        } else {
+          androidParsedSubCues = [];
+          const subTrack = videoMetadata?.subtitle_tracks?.[trackIndex];
+          if (subTrack) {
+            window.MagnoliaAndroid?.vlcSetSubtitleTrack?.(Number(subTrack.id));
+          }
+          selectedSubtitleLanguage = null;
+        }
+      } else if (track.source === "local") {
         // Local subtitle pack file — load directly from disk
         await loadSubtitleSource(track.url, async () => track.url);
         selectedSubtitleLanguage = null;
@@ -2120,8 +2207,19 @@ let currentSkipSection = null;
     if (!path) return;
     loadingSubtitle = true;
     try {
-      await loadAndroidParsedSubCues(path);
-      await invoke("mpv_run_command", { args: ["sub-add", path, "select"] });
+      if (useVlc) {
+        const isStyledAss = /\.(ass|ssa)$/i.test(path) && !subtitleSettings.overrideAssStyles;
+        if (isStyledAss) {
+          androidParsedSubCues = [];
+          window.MagnoliaAndroid?.vlcAddSubtitle?.(path);
+        } else {
+          window.MagnoliaAndroid?.vlcSetSubtitleTrack?.(-1);
+          await loadAndroidParsedSubCues(path);
+        }
+      } else {
+        await loadAndroidParsedSubCues(path);
+        await invoke("mpv_run_command", { args: ["sub-add", path, "select"] });
+      }
     } catch (e) {
       console.error("Failed to load subtitle file:", e);
     } finally {
@@ -2135,7 +2233,11 @@ let currentSkipSection = null;
     loadingSubtitle = false;
     androidParsedSubCues = [];
     androidSubText = "";
-    await invoke("mpv_run_command", { args: ["set", "sid", "no"] }).catch(() => {});
+    if (useVlc) {
+      try { window.MagnoliaAndroid?.vlcSetSubtitleTrack?.(-1); } catch {}
+    } else {
+      await invoke("mpv_run_command", { args: ["set", "sid", "no"] }).catch(() => {});
+    }
     saveTrackPreferences();
     showSubtitleMenu = false;
   }
@@ -2144,7 +2246,7 @@ let currentSkipSection = null;
     if (isFinite(startTime)) {
       const newTime = duration > 0 ? Math.min(startTime, duration) : startTime;
       currentTime = newTime;
-      await invoke("seek_video", { seconds: newTime }).catch(e => console.error("seek_video failed:", e));
+      playerSeek(newTime);
     }
     showChaptersMenu = false;
   }
@@ -2227,7 +2329,11 @@ let currentSkipSection = null;
     if (!src) return;
     try {
       if (playing) {
-        await invoke("cycle_pause").catch(() => {});
+        if (useVlc) {
+          window.MagnoliaAndroid?.vlcPause?.();
+        } else {
+          await invoke("cycle_pause").catch(() => {});
+        }
       }
       await invoke("open_android_external_video", {
         url: src,
@@ -2274,9 +2380,9 @@ let currentSkipSection = null;
         ? "0"
         : String(Number(Math.log2(videoZoomPercent / 100).toFixed(4)));
  
-    // Direct HW (mediacodec_embed) bypasses mpv's scaler, so mpv ignores the options below;
-    // apply zoom/aspect natively on the Android video view instead.
-    if (isAndroid && (androidVideoMode === "direct" || androidVideoMode === "direct_surface")) {
+    // Direct HW (mediacodec_embed) and libVLC bypass mpv's scaler; apply zoom/aspect
+    // natively on the Android video view instead.
+    if (isAndroid && (androidVideoMode === "direct" || androidVideoMode === "direct_surface" || androidVideoMode === "vlc")) {
       let aspectNum = 0;
       if (videoAspectRatio !== "auto") {
         const [a, b] = String(videoAspectRatio).split(":").map(Number);
@@ -2290,6 +2396,7 @@ let currentSkipSection = null;
           Math.round(videoZoomPercent)
         );
       } catch {}
+      if (useVlc) return;
     }
  
     const opts = [
@@ -2522,14 +2629,22 @@ let currentSkipSection = null;
  
   function updateSubtitleOffset(delta) {
     subtitleOffset = parseFloat((subtitleOffset + delta).toFixed(1));
-    invoke("mpv_set_option_string", { name: "sub-delay", value: String(subtitleOffset) }).catch(() => {});
+    if (useVlc) {
+      try { window.MagnoliaAndroid?.vlcSetSubtitleDelay?.(subtitleOffset); } catch {}
+    } else {
+      invoke("mpv_set_option_string", { name: "sub-delay", value: String(subtitleOffset) }).catch(() => {});
+    }
     if (saveTimeout) clearTimeout(saveTimeout);
     saveTimeout = setTimeout(() => saveTrackPreferences(), 1000);
   }
  
   function resetSubtitleOffset() {
     subtitleOffset = 0;
-    invoke("mpv_set_option_string", { name: "sub-delay", value: "0" }).catch(() => {});
+    if (useVlc) {
+      try { window.MagnoliaAndroid?.vlcSetSubtitleDelay?.(0); } catch {}
+    } else {
+      invoke("mpv_set_option_string", { name: "sub-delay", value: "0" }).catch(() => {});
+    }
     saveTrackPreferences();
   }
  
@@ -2548,14 +2663,16 @@ let currentSkipSection = null;
     }
   }
  
-  const ANDROID_VIDEO_MODES = ["gpu", "direct", "direct_surface", "software"];
+  const ANDROID_VIDEO_MODES = ["gpu", "direct", "direct_surface", "software", "vlc"];
   const ANDROID_VIDEO_MODE_LABELS = {
     gpu: "GPU",
     direct: "Direct HW",
     direct_surface: "Direct HW+",
     software: "Safe SW",
+    vlc: "VLC",
   };
   let androidVideoMode = "gpu";
+  $: useVlc = isAndroid && androidVideoMode === "vlc";
   let androidSubText = "";
   let androidParsedSubCues = [];
  
@@ -2568,23 +2685,105 @@ let currentSkipSection = null;
     : "";
  
   $: androidOverlaySubText =
-    selectedSubtitleTrack === -1
+    selectedSubtitleTrack === -1 && !(useVlc && androidParsedSubCues.length > 0)
       ? ""
       : cleanedMpvSubText ||
         (androidParsedSubCues.length > 0
           ? findActiveCueText(androidParsedSubCues, currentTime, subtitleOffset)
           : "");
  
+  function handleVlcEvent(event) {
+    if (!useVlc) return;
+    const { type, payload } = event.detail || {};
+    if (type === "progress") {
+      handleMpvProgress(payload);
+    } else if (type === "loaded") {
+      loading = false;
+      playing = true;
+      loadingPhase = "ready";
+      if (isMobile) scheduleControlsHide();
+      setTimeout(() => {
+        loadTrackPreferences();
+      }, 400);
+    } else if (type === "tracks") {
+      const audioTracks = payload?.audio_tracks || [];
+      const subtitleTracks = payload?.subtitle_tracks || [];
+      videoMetadata = {
+        audio_tracks: audioTracks,
+        subtitle_tracks: subtitleTracks,
+      };
+      const audioIdx = audioTracks.findIndex(t => t.selected);
+      if (audioIdx >= 0) selectedAudioTrack = audioIdx;
+      if (!loadingSubtitle) {
+        const subIdx = subtitleTracks.findIndex(t => t.selected);
+        if (subIdx >= 0 || androidParsedSubCues.length === 0) {
+          selectedSubtitleTrack = subIdx;
+        }
+      }
+    } else if (type === "eof") {
+      playing = false;
+      if (!autoplayNextEpisode || !hasNextEpisode) return;
+      checkStreamError().then(() => {
+        if (loadingPhase !== "error") goToNextEpisode();
+      });
+    } else if (type === "error") {
+      playing = false;
+      console.error("libVLC playback error:", payload?.message);
+    }
+  }
+
+  // Low-end phones (Unisoc / old Motorola) often can't decode HEVC with MediaCodec in mpv,
+  // so Direct HW gives audio with no picture. Switch this video to libVLC automatically while
+  // keeping Safe SW as a manual option and leaving the saved engine untouched.
+  let hevcFallbackDone = false;
+  async function maybeFallbackHevcToSoftware(tracks) {
+    if (hevcFallbackDone || !isAndroid) return;
+    if (androidVideoMode !== "direct" && androidVideoMode !== "direct_surface") return;
+    let lowEnd = false;
+    try { lowEnd = window.MagnoliaAndroid?.isLowEndHevcDevice?.() === true; } catch {}
+    if (!lowEnd) return;
+    const video = tracks.find(t => t.track_type === "video" && t.selected)
+      || tracks.find(t => t.track_type === "video");
+    if (!/hevc|h\.?265/i.test(video?.codec || "")) return;
+    hevcFallbackDone = true;
+    androidVideoMode = "vlc";
+    await invoke("mpv_run_command", { args: ["stop"] }).catch(() => {});
+    await applyAllSubtitleSettingsToMpv();
+    if (src) {
+      window.MagnoliaAndroid?.vlcLoad?.(src, currentTime || 0);
+    }
+    applyVideoZoomToMpv();
+    refreshRendererInfo();
+  }
+
   async function cycleAndroidVideoMode() {
+    const prev = androidVideoMode;
     const idx = ANDROID_VIDEO_MODES.indexOf(androidVideoMode);
     const next = ANDROID_VIDEO_MODES[(idx + 1) % ANDROID_VIDEO_MODES.length];
     androidVideoMode = next;
     try {
       localStorage.setItem("androidVideoMode", next);
     } catch {}
-    await invoke("set_android_video_mode", { mode: next }).catch(() => {});
-    // re-apply the current zoom/aspect for the new engine (native for Direct HW, mpv otherwise)
-    applyVideoZoomToMpv();
+    if (next === "vlc") {
+      await invoke("mpv_run_command", { args: ["stop"] }).catch(() => {});
+      await applyAllSubtitleSettingsToMpv();
+      if (src) {
+        window.MagnoliaAndroid?.vlcLoad?.(src, currentTime || 0);
+      } else {
+        window.MagnoliaAndroid?.vlcSetActive?.(true);
+      }
+      applyVideoZoomToMpv();
+    } else {
+      if (prev === "vlc") {
+        try { window.MagnoliaAndroid?.vlcSetActive?.(false); } catch {}
+      }
+      await invoke("set_android_video_mode", { mode: next }).catch(() => {});
+      if (prev === "vlc" && src) {
+        await invoke("load_file", { path: src, resumePosition: currentTime > 0 ? currentTime : null });
+      }
+      // re-apply the current zoom/aspect for the new engine (native for Direct HW, mpv otherwise)
+      applyVideoZoomToMpv();
+    }
     refreshRendererInfo();
   }
  
@@ -2775,12 +2974,12 @@ let currentSkipSection = null;
     } else if (action === "fast_forward" && isFinite(currentTime) && isFinite(duration)) {
       const newTime = Math.min(duration, currentTime + SEEK_TIME_LONG);
       currentTime = newTime;
-      invoke("seek_video", { seconds: newTime }).catch(() => {});
+      playerSeek(newTime);
       showShortcutIndicator("seek-forward", "+10s", "ri-speed-fill", 10);
     } else if (action === "rewind" && isFinite(currentTime)) {
       const newTime = Math.max(0, currentTime - SEEK_TIME_LONG);
       currentTime = newTime;
-      invoke("seek_video", { seconds: newTime }).catch(() => {});
+      playerSeek(newTime);
       showShortcutIndicator("seek-backward", "-10s", "ri-rewind-fill", -10);
     } else if (action === "next" && hasNextEpisode) {
       goToNextEpisode();
@@ -2802,7 +3001,7 @@ let currentSkipSection = null;
     currentTime = newTime;
     if (now - lastSeekTime >= 80) {
       lastSeekTime = now;
-      invoke("seek_video", { seconds: newTime }).catch(() => {});
+      playerSeek(newTime);
     }
     showShortcutIndicator(
       dir < 0 ? "seek-backward" : "seek-forward",
@@ -2906,7 +3105,7 @@ let currentSkipSection = null;
           const _now1 = Date.now();
           if (!event.repeat || _now1 - lastSeekTime >= 80) {
             lastSeekTime = _now1;
-            invoke("seek_video", { seconds: newTime }).catch(() => {});
+            playerSeek(newTime);
           }
           showShortcutIndicator("seek-backward", "-5s", "ri-rewind-fill", -5);
         }
@@ -2919,7 +3118,7 @@ let currentSkipSection = null;
           const _now2 = Date.now();
           if (!event.repeat || _now2 - lastSeekTime >= 80) {
             lastSeekTime = _now2;
-            invoke("seek_video", { seconds: newTime }).catch(() => {});
+            playerSeek(newTime);
           }
           showShortcutIndicator("seek-forward", "+5s", "ri-speed-fill", 5);
         }
@@ -2932,7 +3131,7 @@ let currentSkipSection = null;
           const _now3 = Date.now();
           if (!event.repeat || _now3 - lastSeekTime >= 80) {
             lastSeekTime = _now3;
-            invoke("seek_video", { seconds: newTime }).catch(() => {});
+            playerSeek(newTime);
           }
           showShortcutIndicator("seek-backward", "-10s", "ri-rewind-fill", -10);
         }
@@ -2945,7 +3144,7 @@ let currentSkipSection = null;
           const _now4 = Date.now();
           if (!event.repeat || _now4 - lastSeekTime >= 80) {
             lastSeekTime = _now4;
-            invoke("seek_video", { seconds: newTime }).catch(() => {});
+            playerSeek(newTime);
           }
           showShortcutIndicator("seek-forward", "+10s", "ri-speed-fill", 10);
         }
@@ -3231,11 +3430,17 @@ let currentSkipSection = null;
       window.addEventListener("magnolia-media-key", handleAndroidMediaKey);
       window.addEventListener("magnolia-tv-activity", scheduleControlsHide);
       window.addEventListener("magnolia-tv-seek", handleTvSeek);
+      window.addEventListener("magnolia-vlc-event", handleVlcEvent);
       try {
         const savedMode = localStorage.getItem("androidVideoMode");
         if (savedMode && ANDROID_VIDEO_MODES.includes(savedMode)) {
           androidVideoMode = savedMode;
-          await invoke("set_android_video_mode", { mode: savedMode }).catch(() => {});
+          if (savedMode === "vlc") {
+            window.MagnoliaAndroid?.vlcSetActive?.(true);
+          } else {
+            window.MagnoliaAndroid?.vlcSetActive?.(false);
+            await invoke("set_android_video_mode", { mode: savedMode }).catch(() => {});
+          }
         } else {
           const nativeMode = await invoke("get_android_video_mode").catch(() => "gpu");
           if (ANDROID_VIDEO_MODES.includes(nativeMode)) {
@@ -3272,6 +3477,7 @@ let currentSkipSection = null;
  
     // Listen to mpv events
     mpvUnlisteners.push(await listen("mpv-progress-update", (event) => {
+      if (useVlc) return;
       handleMpvProgress(event.payload);
     }));
  
@@ -3296,12 +3502,14 @@ let currentSkipSection = null;
     }));
  
     mpvUnlisteners.push(await listen("mpv-tracks-update", (event) => {
+      if (useVlc) return;
       const tracks = event.payload.tracks || [];
       const allSubs = tracks.filter(t => t.track_type === "sub");
       // subs loaded from a menu entry stay under that entry instead of listing as tracks of their own
       addedSubTracks = allSubs.filter(t => subtitleSourceUrl(t));
       const subtitleTracks = allSubs.filter(t => !subtitleSourceUrl(t));
       const audioTracks = tracks.filter(t => t.track_type === "audio");
+      maybeFallbackHevcToSoftware(tracks);
       videoMetadata = {
         audio_tracks: audioTracks,
         subtitle_tracks: subtitleTracks,
@@ -3329,6 +3537,7 @@ let currentSkipSection = null;
     }));
  
     mpvUnlisteners.push(await listen("file_loaded", async () => {
+      if (useVlc) return;
       loading = false;
       playing = true;
       loadingPhase = "ready";
@@ -3341,6 +3550,7 @@ let currentSkipSection = null;
     }));
  
     mpvUnlisteners.push(await listen("mpv-end-file", async (event) => {
+      if (useVlc) return;
       playing = false;
       // only a natural end counts, not a stop, an error or a file swap
       if (event.payload?.reason !== "eof" || !autoplayNextEpisode || !hasNextEpisode) return;
@@ -3432,6 +3642,8 @@ let currentSkipSection = null;
       window.removeEventListener("magnolia-media-key", handleAndroidMediaKey);
       window.removeEventListener("magnolia-tv-activity", scheduleControlsHide);
       window.removeEventListener("magnolia-tv-seek", handleTvSeek);
+      window.removeEventListener("magnolia-vlc-event", handleVlcEvent);
+      try { window.MagnoliaAndroid?.vlcSetActive?.(false); } catch {}
     }
     clearTimeout(controlsTimeout);
     clearTimeout(indicatorTimeout);
@@ -3464,12 +3676,22 @@ let currentSkipSection = null;
     on:click={handleVideoSurfaceClick}
   ></div>
  
-  {#if isAndroid && (androidVideoMode === "direct" || androidVideoMode === "direct_surface") && androidOverlaySubText}
+  {#if isAndroid && (androidVideoMode === "direct" || androidVideoMode === "direct_surface" || androidVideoMode === "vlc") && androidOverlaySubText}
     <div
       class="android-direct-subtitles"
-      style="color: {subtitleSettings?.color || '#ffffff'}; font-size: {Math.max(15, Math.min(40, Math.round((subtitleSettings?.fontSize || 42) * 0.5)))}px;"
+      style="
+        bottom: {Math.max(10, Math.round((subtitleSettings?.windowMargin ?? 60) * 0.45))}px;
+        font-family: {previewFontFamily};
+        font-size: {Math.max(14, Math.min(48, Math.round((subtitleSettings?.fontSize || 34) * 0.65)))}px;
+        font-weight: {subtitleSettings?.bold ? 700 : 400};
+        color: {subtitleSettings?.color || '#ffffff'};
+        text-shadow: {previewTextShadow};
+      "
     >
-      <span class="android-direct-subtitles-text">{androidOverlaySubText}</span>
+      <span
+        class="android-direct-subtitles-text"
+        style="background: {subtitleSettings?.backgroundOpacity > 0 ? hexToRgba(subtitleSettings.backgroundColor, subtitleSettings.backgroundOpacity) : 'transparent'};"
+      >{androidOverlaySubText}</span>
     </div>
   {/if}
  
