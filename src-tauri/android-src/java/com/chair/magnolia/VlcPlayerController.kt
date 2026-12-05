@@ -1,11 +1,12 @@
 package com.chair.magnolia
 
 import android.app.Activity
-import android.graphics.SurfaceTexture
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.TextureView
+import android.view.View
 import android.view.WindowManager
 import android.webkit.WebView
 import org.json.JSONArray
@@ -34,22 +35,19 @@ data class VlcSubtitleStyle(
 class VlcPlayerController(
     private val activity: Activity,
     private val videoTextureView: TextureView,
-    private val subTextureView: TextureView,
     private val webViewProvider: () -> WebView?,
     private val onVideoSizeChanged: (Int, Int) -> Unit
 ) : IVLCVout.OnNewVideoLayoutListener {
 
+    companion object {
+        private const val TAG = "MagnoliaVLC"
+    }
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private var libVlc: LibVLC? = null
     private var mediaPlayer: MediaPlayer? = null
-    private var attached = false
     private var isActive = false
-    private var videoSurfaceW = 0
-    private var videoSurfaceH = 0
-
     private var currentUrl: String? = null
-    private var pendingUrl: String? = null
-    private var pendingStartSec: Double = 0.0
 
     private var subtitleStyle = VlcSubtitleStyle()
     private var styleReloadRunnable: Runnable? = null
@@ -62,58 +60,16 @@ class VlcPlayerController(
     private var lastBuffering = false
     private var tracksEmitted = false
 
-    private val videoTextureListener = object : TextureView.SurfaceTextureListener {
-        override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-            if (width > 0 && height > 0) {
-                st.setDefaultBufferSize(width, height)
-            }
-            videoSurfaceW = width
-            videoSurfaceH = height
-            tryAttachAndStartPending()
-        }
-
-        override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
-            if (width > 0 && height > 0) {
-                st.setDefaultBufferSize(width, height)
-            }
-            videoSurfaceW = width
-            videoSurfaceH = height
+    private val layoutChangeListener = View.OnLayoutChangeListener { _, l, t, r, b, ol, ot, or_, ob ->
+        val w = r - l
+        val h = b - t
+        if (w > 0 && h > 0 && (w != (or_ - ol) || h != (ob - ot))) {
             applySurfaceDimensions()
         }
-
-        override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-            detachVout()
-            return true
-        }
-
-        override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
-    }
-
-    private val subTextureListener = object : TextureView.SurfaceTextureListener {
-        override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-            if (width > 0 && height > 0) {
-                st.setDefaultBufferSize(width, height)
-            }
-            tryAttachAndStartPending()
-        }
-
-        override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
-            if (width > 0 && height > 0) {
-                st.setDefaultBufferSize(width, height)
-            }
-        }
-
-        override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-            detachVout()
-            return true
-        }
-
-        override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
     }
 
     init {
-        videoTextureView.surfaceTextureListener = videoTextureListener
-        subTextureView.surfaceTextureListener = subTextureListener
+        videoTextureView.addOnLayoutChangeListener(layoutChangeListener)
     }
 
     private fun parseHexRgb(hex: String, fallback: Int): Int {
@@ -135,7 +91,6 @@ class VlcPlayerController(
         val outlineOpacity = if (s.outlineSize > 0) 255 else 0
 
         val options = arrayListOf(
-            "--avcodec-fast",
             "--drop-late-frames",
             "--skip-frames",
             "--network-caching=1500",
@@ -155,61 +110,65 @@ class VlcPlayerController(
         return options
     }
 
-    private fun ensureInitialized() {
-        if (libVlc != null && mediaPlayer != null) return
-        libVlc = LibVLC(activity.applicationContext, buildVlcOptions())
-        mediaPlayer = MediaPlayer(libVlc).apply {
-            setEventListener { event -> handleEvent(event) }
+    private fun ensureInitialized(): Boolean {
+        if (libVlc != null && mediaPlayer != null) return true
+        return try {
+            libVlc = LibVLC(activity.applicationContext, buildVlcOptions())
+            mediaPlayer = MediaPlayer(libVlc).apply {
+                setEventListener { event -> handleEvent(event) }
+            }
+            true
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed to initialize LibVLC", t)
+            emitError("Failed to initialize VLC: ${t.message ?: t.javaClass.simpleName}")
+            false
         }
     }
 
-    private fun tryAttachAndStartPending() {
-        if (!isActive) return
-        val vidSt = videoTextureView.surfaceTexture ?: return
-        val subSt = subTextureView.surfaceTexture ?: return
-        if (!videoTextureView.isAvailable || !subTextureView.isAvailable) return
-
-        if (videoSurfaceW <= 0 || videoSurfaceH <= 0) {
-            videoSurfaceW = videoTextureView.width
-            videoSurfaceH = videoTextureView.height
-        }
-
-        ensureInitialized()
-        val mp = mediaPlayer ?: return
-        if (!attached) {
+    private fun ensureViewsAttached(): Boolean {
+        if (!ensureInitialized()) return false
+        val mp = mediaPlayer ?: return false
+        val vout = mp.vlcVout
+        if (!vout.areViewsAttached()) {
             try {
-                val vout = mp.vlcVout
-                vout.setVideoSurface(vidSt)
-                vout.setSubtitlesSurface(subSt)
+                // Official libVLC TextureView attachment (no separate subtitle TextureView:
+                // libVLC blends embedded subtitles directly into the video TextureView).
+                vout.setVideoView(videoTextureView)
                 vout.attachViews(this)
-                attached = true
-                applySurfaceDimensions()
-            } catch (_: Throwable) {
-                return
+            } catch (t: Throwable) {
+                Log.e(TAG, "Failed to attach TextureView to libVLC", t)
+                emitError("VLC surface attach failed: ${t.message ?: t.javaClass.simpleName}")
+                return false
             }
         }
-        val url = pendingUrl
-        if (url != null) {
-            pendingUrl = null
-            startMediaInternal(url, pendingStartSec)
-        }
+        applySurfaceDimensions()
+        return true
     }
 
     private fun detachVout() {
-        if (!attached) return
         try {
-            mediaPlayer?.vlcVout?.detachViews()
-        } catch (_: Throwable) {}
-        attached = false
+            val vout = mediaPlayer?.vlcVout ?: return
+            if (vout.areViewsAttached()) {
+                vout.detachViews()
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "detachViews warning", t)
+        }
     }
 
     private fun applySurfaceDimensions() {
         val mp = mediaPlayer ?: return
-        if (!attached || videoSurfaceW <= 0 || videoSurfaceH <= 0) return
-        mp.vlcVout.setWindowSize(videoSurfaceW, videoSurfaceH)
-        // Fill the exact target rectangle computed by MainActivity.updateVideoLayout()
-        mp.aspectRatio = "$videoSurfaceW:$videoSurfaceH"
-        mp.scale = 0f
+        val w = videoTextureView.width
+        val h = videoTextureView.height
+        if (!mp.vlcVout.areViewsAttached() || w <= 0 || h <= 0) return
+        try {
+            mp.vlcVout.setWindowSize(w, h)
+            // Fill the exact target rectangle computed by MainActivity.updateVideoLayout()
+            mp.aspectRatio = "$w:$h"
+            mp.scale = 0f
+        } catch (t: Throwable) {
+            Log.w(TAG, "applySurfaceDimensions warning", t)
+        }
     }
 
     override fun onNewVideoLayout(
@@ -237,10 +196,10 @@ class VlcPlayerController(
         if (isActive == active) return
         isActive = active
         if (active) {
-            tryAttachAndStartPending()
+            videoTextureView.invalidate()
+            ensureViewsAttached()
         } else {
             cancelPendingStyleReload()
-            pendingUrl = null
             currentUrl = null
             stop()
             detachVout()
@@ -250,12 +209,9 @@ class VlcPlayerController(
     fun load(url: String, startSeconds: Double) {
         isActive = true
         currentUrl = url
-        if (!attached) {
-            pendingUrl = url
-            pendingStartSec = startSeconds
-            tryAttachAndStartPending()
-            return
-        }
+        videoTextureView.invalidate()
+        emitStatus("Starting VLC...")
+        if (!ensureViewsAttached()) return
         startMediaInternal(url, startSeconds)
     }
 
@@ -265,18 +221,23 @@ class VlcPlayerController(
         tracksEmitted = false
         lastBuffering = false
 
-        val media = Media(vlc, Uri.parse(url)).apply {
-            // Enable hardware decoding without forcing it: uses MediaCodec when supported
-            // and falls back smoothly to VLC's fast software decoder (e.g. HEVC 10-bit).
-            setHWDecoderEnabled(true, false)
-            if (startSeconds > 0.5) {
-                addOption(":start-time=${startSeconds.toInt()}")
+        try {
+            val media = Media(vlc, Uri.parse(url)).apply {
+                // Enable hardware decoding without forcing it: uses MediaCodec when supported
+                // and falls back smoothly to VLC's fast software decoder (e.g. HEVC 10-bit).
+                setHWDecoderEnabled(true, false)
+                if (startSeconds > 0.5) {
+                    addOption(":start-time=${startSeconds.toInt()}")
+                }
             }
+            mp.media = media
+            media.release()
+            mp.play()
+            setKeepScreenOn(true)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed to start VLC media", t)
+            emitError("VLC failed to open stream: ${t.message ?: t.javaClass.simpleName}")
         }
-        mp.media = media
-        media.release()
-        mp.play()
-        setKeepScreenOn(true)
     }
 
     fun updateSubtitleSettings(jsonStr: String) {
@@ -328,9 +289,9 @@ class VlcPlayerController(
         libVlc?.release()
         libVlc = null
 
-        pendingUrl = url
-        pendingStartSec = resumeSec
-        tryAttachAndStartPending()
+        if (ensureViewsAttached()) {
+            startMediaInternal(url, resumeSec)
+        }
     }
 
     fun togglePlay() {
@@ -350,7 +311,9 @@ class VlcPlayerController(
     }
 
     fun stop() {
-        mediaPlayer?.stop()
+        try {
+            mediaPlayer?.stop()
+        } catch (_: Throwable) {}
         setKeepScreenOn(false)
     }
 
@@ -395,8 +358,7 @@ class VlcPlayerController(
     fun release() {
         cancelPendingStyleReload()
         setActive(false)
-        videoTextureView.surfaceTextureListener = null
-        subTextureView.surfaceTextureListener = null
+        videoTextureView.removeOnLayoutChangeListener(layoutChangeListener)
         mediaPlayer?.release()
         mediaPlayer = null
         libVlc?.release()
@@ -405,10 +367,28 @@ class VlcPlayerController(
 
     private fun handleEvent(event: MediaPlayer.Event) {
         when (event.type) {
+            MediaPlayer.Event.Opening -> {
+                emitStatus("VLC opening stream...")
+            }
+            MediaPlayer.Event.Buffering -> {
+                val pct = event.buffering.roundToInt().coerceIn(0, 100)
+                lastBuffering = pct < 100
+                if (pct < 100) {
+                    emitStatus("VLC buffering ($pct%)...")
+                }
+                emitProgress(force = true)
+            }
+            MediaPlayer.Event.Vout -> {
+                if (event.voutCount > 0) {
+                    applySurfaceDimensions()
+                    emitJs("vout", JSONObject().put("count", event.voutCount))
+                }
+            }
             MediaPlayer.Event.Playing -> {
                 lastBuffering = false
                 setKeepScreenOn(true)
                 restorePostReloadState()
+                applySurfaceDimensions()
                 emitJs("loaded", JSONObject())
                 if (!tracksEmitted) {
                     tracksEmitted = true
@@ -418,10 +398,6 @@ class VlcPlayerController(
             }
             MediaPlayer.Event.Paused -> {
                 setKeepScreenOn(false)
-                emitProgress(force = true)
-            }
-            MediaPlayer.Event.Buffering -> {
-                lastBuffering = event.buffering < 100f
                 emitProgress(force = true)
             }
             MediaPlayer.Event.TimeChanged, MediaPlayer.Event.LengthChanged -> {
@@ -436,7 +412,7 @@ class VlcPlayerController(
             }
             MediaPlayer.Event.EncounteredError -> {
                 setKeepScreenOn(false)
-                emitJs("error", JSONObject().put("message", "VLC playback error"))
+                emitError("VLC could not play this stream.")
             }
         }
     }
@@ -509,6 +485,14 @@ class VlcPlayerController(
                 activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }
         }
+    }
+
+    private fun emitStatus(message: String) {
+        emitJs("status", JSONObject().put("message", message))
+    }
+
+    private fun emitError(message: String) {
+        emitJs("error", JSONObject().put("message", message))
     }
 
     private fun emitJs(type: String, payload: JSONObject) {
