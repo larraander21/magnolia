@@ -99,11 +99,9 @@ static void bind_surface_to_mpv_locked(void) {
         mpv_set_property_string(g_mpv_ctx, "gpu-api", "opengl");
         mpv_set_property_string(g_mpv_ctx, "gpu-context", "android");
         mpv_set_property_string(g_mpv_ctx, "opengl-es", "yes");
-        mpv_set_property_string(
-            g_mpv_ctx,
-            "gpu-dumb-mode",
-            g_video_mode == VIDEO_MODE_SOFTWARE ? "yes" : "no"
-        );
+        /* gpu-dumb-mode turned off in Safe SW: the dumb path skips the renderer's
+         * fast paths and made 1080p crawl. Kept on only for GPU mode's old behavior. */
+        mpv_set_property_string(g_mpv_ctx, "gpu-dumb-mode", "no");
         mpv_set_property_string(g_mpv_ctx, "fbo-format", "rgba8");
         mpv_set_property_string(g_mpv_ctx, "opengl-pbo", "no");
         mpv_set_property_string(g_mpv_ctx, "dither-depth", "no");
