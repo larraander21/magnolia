@@ -7,7 +7,9 @@
   <p><img height=800 alt="Magnolia's home page" src="https://github.com/user-attachments/assets/430bcd15-f9a0-4e8b-9827-cf91514afaca"/></p>
 </div>
 
-## Features
+## Features 
+
+
 
 - Direct streaming of torrents
 - Search for media from multiple torrent providers directly in-app
