@@ -48,11 +48,9 @@ class MainActivity : TauriActivity() {
     // much sharper than a TextureView when zooming). Everything else keeps the TextureView.
     private var mpvSurfaceView: SurfaceView? = null
     private var surfaceViewActive: Boolean = false
-    // Use TextureViews (not SurfaceViews) for libVLC so video & subtitles render cleanly
-    // inside the normal View hierarchy underneath the transparent WebView (essential on
-    // Unisoc / Motorola devices where SurfaceView behind WebView shows no video).
+    // Use a single TextureView (not SurfaceView) for libVLC so video & blended subtitles
+    // render cleanly inside the normal View hierarchy underneath the transparent WebView.
     private var vlcVideoTextureView: TextureView? = null
-    private var vlcSubTextureView: TextureView? = null
     private var vlcController: VlcPlayerController? = null
     private var vlcActive: Boolean = false
     private var activeWebView: WebView? = null
@@ -424,25 +422,10 @@ class MainActivity : TauriActivity() {
                 isFocusableInTouchMode = false
                 isClickable = false
             }
-            val vlcSubView = TextureView(this).apply {
-                layoutParams = FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    Gravity.CENTER
-                )
-                // Translucent TextureView sits above VLC video and below the transparent WebView
-                isOpaque = false
-                visibility = View.GONE
-                isFocusable = false
-                isFocusableInTouchMode = false
-                isClickable = false
-            }
             vlcVideoTextureView = vlcVidView
-            vlcSubTextureView = vlcSubView
             vlcController = VlcPlayerController(
                 activity = this,
                 videoTextureView = vlcVidView,
-                subTextureView = vlcSubView,
                 webViewProvider = { activeWebView },
                 onVideoSizeChanged = { w, h -> updateVideoLayout(width = w, height = h) }
             )
@@ -450,7 +433,6 @@ class MainActivity : TauriActivity() {
             container.addView(textureView)
             container.addView(surfaceView)
             container.addView(vlcVidView)
-            container.addView(vlcSubView)
             container.addView(
                 view,
                 FrameLayout.LayoutParams(
@@ -612,13 +594,12 @@ class MainActivity : TauriActivity() {
             mpvTextureView?.visibility = View.INVISIBLE
             mpvSurfaceView?.visibility = View.GONE
             vlcVideoTextureView?.visibility = View.VISIBLE
-            vlcSubTextureView?.visibility = View.VISIBLE
+            vlcVideoTextureView?.invalidate()
             vlcController?.setActive(true)
             updateVideoLayout()
         } else {
             vlcController?.setActive(false)
             vlcVideoTextureView?.visibility = View.GONE
-            vlcSubTextureView?.visibility = View.GONE
             val tv = mpvTextureView
             val sv = mpvSurfaceView
             val wantSurface = directVideoMode && (isTvDevice || surfaceMode)
