@@ -112,6 +112,12 @@ import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTV
   let pipAlwaysOnTop = true;
   let preWindowState = null;
   let showControls = true;
+  // Like VLC (it re-hides the system bars on every overlay change): whenever the controls
+  // appear or disappear, ask Android to hide the status/navigation bars again, so a tap that
+  // brought them back never leaves them stuck on screen.
+  $: if (isAndroid && typeof showControls === "boolean") {
+    invoke("set_status_bar_hidden", { hidden: true }).catch(() => {});
+  }
   let justSeeked = false;
   let showBufferingIndicator = false;
   // mpv reports a stall right away, but a seek inside the cache resolves within a frame or
