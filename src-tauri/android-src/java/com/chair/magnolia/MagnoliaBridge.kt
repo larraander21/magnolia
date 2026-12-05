@@ -227,9 +227,13 @@ object MagnoliaBridge {
         activity.runOnUiThread {
             applySystemBarsVisibility(activity, hidden)
             if (hidden) {
-                activity.window.decorView.postDelayed({
-                    if (isImmersive) applySystemBarsVisibility(activity, true)
-                }, 150)
+                // Android can ignore hide() while the bars are still animating back in from the
+                // previous exit, so retry a few times
+                for (delay in longArrayOf(150L, 500L, 1200L)) {
+                    activity.window.decorView.postDelayed({
+                        if (isImmersive) applySystemBarsVisibility(activity, true)
+                    }, delay)
+                }
             }
             activity.window.decorView.postDelayed({ syncSafeArea() }, 180)
         }
