@@ -107,6 +107,18 @@ static void bind_surface_to_mpv_locked(void) {
         mpv_set_property_string(g_mpv_ctx, "fbo-format", "rgba8");
         mpv_set_property_string(g_mpv_ctx, "opengl-pbo", "no");
         mpv_set_property_string(g_mpv_ctx, "dither-depth", "no");
+        /* Safe SW decodes HEVC/x265 on the CPU: skip the loop filter on non-reference frames
+         * and use the fast decode path (big speed-up on weak SoCs, small quality cost). */
+        mpv_set_property_string(
+            g_mpv_ctx,
+            "vd-lavc-skiploopfilter",
+            g_video_mode == VIDEO_MODE_SOFTWARE ? "nonref" : "default"
+        );
+        mpv_set_property_string(
+            g_mpv_ctx,
+            "vd-lavc-fast",
+            g_video_mode == VIDEO_MODE_SOFTWARE ? "yes" : "no"
+        );
         mpv_set_property_string(
             g_mpv_ctx,
             "hwdec",
