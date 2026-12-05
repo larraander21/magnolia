@@ -59,6 +59,8 @@ class VlcPlayerController(
     private var lastProgressEmitMs = 0L
     private var lastBuffering = false
     private var tracksEmitted = false
+    private var lastChaptersJson = ""
+    private var chapterPollAttempts = 0
 
     private val layoutChangeListener = View.OnLayoutChangeListener { _, l, t, r, b, ol, ot, or_, ob ->
         val w = r - l
@@ -220,6 +222,8 @@ class VlcPlayerController(
         val mp = mediaPlayer ?: return
         tracksEmitted = false
         lastBuffering = false
+        lastChaptersJson = ""
+        chapterPollAttempts = 0
 
         try {
             val media = Media(vlc, Uri.parse(url)).apply {
@@ -394,17 +398,27 @@ class VlcPlayerController(
                     tracksEmitted = true
                     emitTracks()
                 }
+                emitChapters()
                 emitProgress(force = true)
             }
             MediaPlayer.Event.Paused -> {
                 setKeepScreenOn(false)
                 emitProgress(force = true)
             }
-            MediaPlayer.Event.TimeChanged, MediaPlayer.Event.LengthChanged -> {
+            MediaPlayer.Event.LengthChanged -> {
+                emitChapters()
+                emitProgress(force = false)
+            }
+            MediaPlayer.Event.TimeChanged -> {
+                if ((lastChaptersJson.isEmpty() || lastChaptersJson == "[]") && chapterPollAttempts < 10) {
+                    chapterPollAttempts++
+                    emitChapters()
+                }
                 emitProgress(force = false)
             }
             MediaPlayer.Event.ESAdded, MediaPlayer.Event.ESSelected -> {
                 emitTracks()
+                emitChapters()
             }
             MediaPlayer.Event.EndReached -> {
                 setKeepScreenOn(false)
@@ -475,6 +489,51 @@ class VlcPlayerController(
             put("audio_tracks", audioArr)
             put("subtitle_tracks", subArr)
         })
+    }
+
+    private fun isSkippableChapter(title: String): Boolean {
+        val t = title.trim().lowercase()
+        if (t.isEmpty()) return false
+        return Regex(
+            "(^|\\b)(intro|opening|op(\\s*\\d+)?|recap|previously(\\s+on)?|outro|ending|ed(\\s*\\d+)?|credits|end\\s+credits|preview|next\\s+episode)(\\b|$)"
+        ).containsMatchIn(t)
+    }
+
+    private fun isEndingChapter(title: String): Boolean {
+        val t = title.trim().lowercase()
+        if (t.isEmpty()) return false
+        return Regex(
+            "(^|\\b)(outro|ending|ed(\\s*\\d+)?|credits|end\\s+credits|next\\s+episode|preview)(\\b|$)"
+        ).containsMatchIn(t)
+    }
+
+    private fun emitChapters() {
+        val mp = mediaPlayer ?: return
+        val raw = try {
+            val current = mp.getChapters(-1)
+            if (current != null && current.isNotEmpty()) current else mp.getChapters(0)
+        } catch (_: Throwable) {
+            null
+        } ?: return
+        if (raw.isEmpty()) return
+
+        val chaptersArr = JSONArray()
+        raw.forEachIndexed { idx, ch ->
+            val startSec = ch.timeOffset.coerceAtLeast(0L) / 1000.0
+            val title = ch.name?.trim().orEmpty().ifEmpty { "Chapter ${idx + 1}" }
+            chaptersArr.put(JSONObject().apply {
+                put("title", title)
+                put("time", startSec)
+                put("start_time", startSec)
+                put("is_skippable", isSkippableChapter(title))
+                put("is_ending", isEndingChapter(title))
+            })
+        }
+
+        val serialized = chaptersArr.toString()
+        if (serialized == lastChaptersJson) return
+        lastChaptersJson = serialized
+        emitJs("chapters", JSONObject().put("chapters", chaptersArr))
     }
 
     private fun setKeepScreenOn(on: Boolean) {
