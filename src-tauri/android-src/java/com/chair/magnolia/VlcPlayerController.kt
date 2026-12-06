@@ -49,6 +49,8 @@ class VlcPlayerController(
     private var mediaPlayer: MediaPlayer? = null
     private var isActive = false
     private var currentUrl: String? = null
+    private var forceAspectFill = false
+    private var hasVideoLayout = false
 
     private var subtitleStyle = VlcSubtitleStyle()
     private var styleReloadRunnable: Runnable? = null
@@ -159,6 +161,12 @@ class VlcPlayerController(
         }
     }
 
+    fun setForceAspectFill(force: Boolean) {
+        if (forceAspectFill == force) return
+        forceAspectFill = force
+        applySurfaceDimensions()
+    }
+
     private fun applySurfaceDimensions() {
         val mp = mediaPlayer ?: return
         val w = videoTextureView.width
@@ -166,8 +174,10 @@ class VlcPlayerController(
         if (!mp.vlcVout.areViewsAttached() || w <= 0 || h <= 0) return
         try {
             mp.vlcVout.setWindowSize(w, h)
-            // Fill the exact target rectangle computed by MainActivity.updateVideoLayout()
-            mp.aspectRatio = "$w:$h"
+            // Keep aspectRatio = null in Auto/Fit/Fill/Original modes so libVLC preserves
+            // the video's true native aspect ratio and never stretches it to the screen size.
+            // Only force "$w:$h" when the user explicitly selects Stretch or a custom aspect ratio.
+            mp.aspectRatio = if (forceAspectFill) "$w:$h" else null
             mp.scale = 0f
         } catch (t: Throwable) {
             Log.w(TAG, "applySurfaceDimensions warning", t)
@@ -183,6 +193,9 @@ class VlcPlayerController(
         sarNum: Int,
         sarDen: Int
     ) {
+        // If we already captured the movie's true layout and the user is currently forcing
+        // Stretch or a custom aspect ratio, ignore VLC's recalculated stretched SAR.
+        if (forceAspectFill && hasVideoLayout) return
         val vw = if (visibleWidth > 0) visibleWidth else width
         val vh = if (visibleHeight > 0) visibleHeight else height
         if (vw > 0 && vh > 0) {
@@ -191,8 +204,29 @@ class VlcPlayerController(
             } else {
                 vw
             }
+            hasVideoLayout = true
             onVideoSizeChanged(displayW, vh)
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun syncVideoSizeFromTrackIfNeeded() {
+        if (hasVideoLayout) return
+        val mp = mediaPlayer ?: return
+        val track = try { mp.currentVideoTrack } catch (_: Throwable) { null } ?: return
+        if (track.width <= 0 || track.height <= 0) return
+        var displayW = if (track.sarNum > 0 && track.sarDen > 0 && track.sarNum != track.sarDen) {
+            (track.width.toDouble() * track.sarNum / track.sarDen).roundToInt().coerceAtLeast(1)
+        } else {
+            track.width
+        }
+        var displayH = track.height
+        if (track.orientation >= 4) {
+            val tmp = displayW
+            displayW = displayH
+            displayH = tmp
+        }
+        onVideoSizeChanged(displayW, displayH)
     }
 
     fun setActive(active: Boolean) {
@@ -223,6 +257,7 @@ class VlcPlayerController(
         val mp = mediaPlayer ?: return
         tracksEmitted = false
         lastBuffering = false
+        hasVideoLayout = false
         lastChaptersJson = ""
         chapterPollAttempts = 0
 
@@ -422,6 +457,7 @@ class VlcPlayerController(
             }
             MediaPlayer.Event.Vout -> {
                 if (event.voutCount > 0) {
+                    syncVideoSizeFromTrackIfNeeded()
                     applySurfaceDimensions()
                     emitJs("vout", JSONObject().put("count", event.voutCount))
                 }
@@ -430,6 +466,7 @@ class VlcPlayerController(
                 lastBuffering = false
                 setKeepScreenOn(true)
                 restorePostReloadState()
+                syncVideoSizeFromTrackIfNeeded()
                 applySurfaceDimensions()
                 emitJs("loaded", JSONObject())
                 if (!tracksEmitted) {
@@ -455,6 +492,7 @@ class VlcPlayerController(
                 emitProgress(force = false)
             }
             MediaPlayer.Event.ESAdded, MediaPlayer.Event.ESSelected -> {
+                syncVideoSizeFromTrackIfNeeded()
                 emitTracks()
                 emitChapters()
             }
