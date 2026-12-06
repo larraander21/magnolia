@@ -882,6 +882,9 @@ let currentSkipSection = null;
         loadingPhase = "error";
         return;
       }
+      if (resumePosition && resumePosition > 0) {
+        currentTime = resumePosition;
+      }
       window.MagnoliaAndroid.vlcLoad(path, resumePosition ?? 0);
       applyVideoZoomToMpv();
       return;
@@ -1405,6 +1408,8 @@ let currentSkipSection = null;
   // media details go along once per session so the title lands in watch history
   async function saveProgress({ withHistory = false } = {}) {
     if (!mediaId || !mediaType) return;
+    // Never overwrite a saved resume point with 0 if the player closes before loading finishes
+    if (loading && currentTime <= 0 && initialTimestamp > 0) return;
     const update = {
       mediaId: Number(mediaId),
       mediaType,
@@ -2842,7 +2847,9 @@ let currentSkipSection = null;
     await stopMpvBriefly();
     await applyAllSubtitleSettingsToMpv();
     if (src) {
-      window.MagnoliaAndroid?.vlcLoad?.(src, currentTime || 0);
+      const resumeAt = currentTime > 1 ? currentTime : (initialTimestamp > 0 ? initialTimestamp : 0);
+      if (resumeAt > 0) currentTime = resumeAt;
+      window.MagnoliaAndroid?.vlcLoad?.(src, resumeAt);
     }
     applyVideoZoomToMpv();
     refreshRendererInfo();
@@ -2856,11 +2863,13 @@ let currentSkipSection = null;
     try {
       localStorage.setItem("androidVideoMode", next);
     } catch {}
+    const resumeAt = currentTime > 1 ? currentTime : (initialTimestamp > 0 ? initialTimestamp : 0);
     if (next === "vlc") {
       await stopMpvBriefly();
       await applyAllSubtitleSettingsToMpv();
       if (src) {
-        window.MagnoliaAndroid?.vlcLoad?.(src, currentTime || 0);
+        if (resumeAt > 0) currentTime = resumeAt;
+        window.MagnoliaAndroid?.vlcLoad?.(src, resumeAt);
       } else {
         window.MagnoliaAndroid?.vlcSetActive?.(true);
       }
@@ -2871,7 +2880,7 @@ let currentSkipSection = null;
       }
       await invoke("set_android_video_mode", { mode: next }).catch(() => {});
       if (prev === "vlc" && src) {
-        await invoke("load_file", { path: src, resumePosition: currentTime > 0 ? currentTime : null });
+        await invoke("load_file", { path: src, resumePosition: resumeAt > 0 ? resumeAt : null });
       }
       // re-apply the current zoom/aspect for the new engine (native for Direct HW, mpv otherwise)
       applyVideoZoomToMpv();
