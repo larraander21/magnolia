@@ -6,7 +6,8 @@ import android.os.Handler
 import android.provider.OpenableColumns
 import android.os.Looper
 import android.util.Log
-import android.view.TextureView
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.View
 import android.view.WindowManager
 import android.webkit.WebView
@@ -35,7 +36,8 @@ data class VlcSubtitleStyle(
 
 class VlcPlayerController(
     private val activity: Activity,
-    private val videoTextureView: TextureView,
+    private val videoSurfaceView: SurfaceView,
+    private val subtitlesSurfaceView: SurfaceView,
     private val webViewProvider: () -> WebView?,
     private val onVideoSizeChanged: (Int, Int) -> Unit
 ) : IVLCVout.OnNewVideoLayoutListener {
@@ -60,6 +62,7 @@ class VlcPlayerController(
     private var pendingRestoreRate: Float? = null
 
     private var lastProgressEmitMs = 0L
+    private var fastProgress = true
     private var lastBuffering = false
     private var tracksEmitted = false
     private var lastChaptersJson = ""
@@ -67,6 +70,33 @@ class VlcPlayerController(
     private var pendingStartSeekMs = 0L
     private var startSeekAttempts = 0
     private var lastStartSeekAttemptMs = 0L
+
+    private var videoSurfaceReady = false
+    private var pendingStartUrl: String? = null
+    private var pendingStartSeconds: Double = 0.0
+    private var pendingStartFallback: Runnable? = null
+
+    private val videoSurfaceCallback = object : SurfaceHolder.Callback {
+        override fun surfaceCreated(holder: SurfaceHolder) {
+            videoSurfaceReady = true
+            if (isActive) {
+                ensureViewsAttached()
+                applySurfaceDimensions()
+                flushPendingStart()
+            }
+        }
+
+        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+            videoSurfaceReady = holder.surface?.isValid == true
+            if (isActive && width > 0 && height > 0) {
+                applySurfaceDimensions()
+            }
+        }
+
+        override fun surfaceDestroyed(holder: SurfaceHolder) {
+            videoSurfaceReady = false
+        }
+    }
 
     private val layoutChangeListener = View.OnLayoutChangeListener { _, l, t, r, b, ol, ot, or_, ob ->
         val w = r - l
@@ -77,7 +107,9 @@ class VlcPlayerController(
     }
 
     init {
-        videoTextureView.addOnLayoutChangeListener(layoutChangeListener)
+        videoSurfaceReady = videoSurfaceView.holder.surface?.isValid == true
+        videoSurfaceView.holder.addCallback(videoSurfaceCallback)
+        videoSurfaceView.addOnLayoutChangeListener(layoutChangeListener)
     }
 
     private fun parseHexRgb(hex: String, fallback: Int): Int {
@@ -100,7 +132,11 @@ class VlcPlayerController(
 
         val options = arrayListOf(
             "--drop-late-frames",
-            "--skip-frames",
+            "--no-skip-frames",
+            "--avcodec-fast",
+            "--avcodec-skiploopfilter=1",
+            "--avcodec-threads=0",
+            "--no-audio-time-stretch",
             "--network-caching=1500",
             "--http-reconnect",
             "--freetype-rel-fontsize=$relFontSize",
@@ -139,12 +175,13 @@ class VlcPlayerController(
         val vout = mp.vlcVout
         if (!vout.areViewsAttached()) {
             try {
-                // Official libVLC TextureView attachment (no separate subtitle TextureView:
-                // libVLC blends embedded subtitles directly into the video TextureView).
-                vout.setVideoView(videoTextureView)
+                // Official libVLC SurfaceView attachment (video + translucent subtitle overlay),
+                // matching VLC for Android for direct SurfaceFlinger presentation.
+                vout.setVideoView(videoSurfaceView)
+                vout.setSubtitlesView(subtitlesSurfaceView)
                 vout.attachViews(this)
             } catch (t: Throwable) {
-                Log.e(TAG, "Failed to attach TextureView to libVLC", t)
+                Log.e(TAG, "Failed to attach SurfaceView to libVLC", t)
                 emitError("VLC surface attach failed: ${t.message ?: t.javaClass.simpleName}")
                 return false
             }
@@ -170,10 +207,25 @@ class VlcPlayerController(
         applySurfaceDimensions()
     }
 
+    fun setFastProgress(fast: Boolean) {
+        if (fastProgress == fast) return
+        fastProgress = fast
+        if (fast && isActive) {
+            emitProgress(force = true)
+        }
+    }
+
+    fun onActivityResumed() {
+        if (!isActive) return
+        videoSurfaceReady = videoSurfaceView.holder.surface?.isValid == true
+        ensureViewsAttached()
+        applySurfaceDimensions()
+    }
+
     private fun applySurfaceDimensions() {
         val mp = mediaPlayer ?: return
-        val w = videoTextureView.width
-        val h = videoTextureView.height
+        val w = videoSurfaceView.width
+        val h = videoSurfaceView.height
         if (!mp.vlcVout.areViewsAttached() || w <= 0 || h <= 0) return
         try {
             mp.vlcVout.setWindowSize(w, h)
@@ -232,13 +284,29 @@ class VlcPlayerController(
         onVideoSizeChanged(displayW, displayH)
     }
 
+    private fun cancelPendingStart() {
+        pendingStartFallback?.let { mainHandler.removeCallbacks(it) }
+        pendingStartFallback = null
+        pendingStartUrl = null
+    }
+
+    private fun flushPendingStart() {
+        val url = pendingStartUrl ?: return
+        val startSec = pendingStartSeconds
+        cancelPendingStart()
+        if (!isActive) return
+        if (!ensureViewsAttached()) return
+        startMediaInternal(url, startSec)
+    }
+
     fun setActive(active: Boolean) {
         if (isActive == active) return
         isActive = active
         if (active) {
-            videoTextureView.invalidate()
+            videoSurfaceReady = videoSurfaceView.holder.surface?.isValid == true
             ensureViewsAttached()
         } else {
+            cancelPendingStart()
             cancelPendingStyleReload()
             pendingStartSeekMs = 0L
             startSeekAttempts = 0
@@ -251,10 +319,22 @@ class VlcPlayerController(
     fun load(url: String, startSeconds: Double) {
         isActive = true
         currentUrl = url
-        videoTextureView.invalidate()
+        cancelPendingStart()
         emitStatus("Starting VLC...")
         if (!ensureViewsAttached()) return
-        startMediaInternal(url, startSeconds)
+        val ready = videoSurfaceReady || (videoSurfaceView.holder.surface?.isValid == true)
+        if (ready) {
+            videoSurfaceReady = true
+            startMediaInternal(url, startSeconds)
+        } else {
+            // SurfaceView creates its hardware Surface asynchronously on the next layout pass.
+            // Queue playback until surfaceCreated fires, with a short fallback so it can never stall.
+            pendingStartUrl = url
+            pendingStartSeconds = startSeconds
+            val fallback = Runnable { flushPendingStart() }
+            pendingStartFallback = fallback
+            mainHandler.postDelayed(fallback, 500L)
+        }
     }
 
     private fun startMediaInternal(url: String, startSeconds: Double) {
@@ -492,9 +572,11 @@ class VlcPlayerController(
     }
 
     fun release() {
+        cancelPendingStart()
         cancelPendingStyleReload()
         setActive(false)
-        videoTextureView.removeOnLayoutChangeListener(layoutChangeListener)
+        videoSurfaceView.holder.removeCallback(videoSurfaceCallback)
+        videoSurfaceView.removeOnLayoutChangeListener(layoutChangeListener)
         mediaPlayer?.release()
         mediaPlayer = null
         libVlc?.release()
@@ -586,7 +668,8 @@ class VlcPlayerController(
     private fun emitProgress(force: Boolean) {
         val mp = mediaPlayer ?: return
         val now = System.currentTimeMillis()
-        if (!force && now - lastProgressEmitMs < 250L) return
+        val minIntervalMs = if (fastProgress) 250L else 1000L
+        if (!force && now - lastProgressEmitMs < minIntervalMs) return
         lastProgressEmitMs = now
 
         val rawTimeMs = mp.time.coerceAtLeast(0L)
