@@ -137,7 +137,7 @@ class VlcPlayerController(
             "--avcodec-skiploopfilter=1",
             "--avcodec-threads=0",
             "--no-audio-time-stretch",
-            "--network-caching=1500",
+            "--network-caching=11000",
             "--http-reconnect",
             "--freetype-rel-fontsize=$relFontSize",
             "--freetype-color=$colorRgb",
