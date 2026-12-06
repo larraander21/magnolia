@@ -118,6 +118,14 @@ import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTV
   $: if (isAndroid && typeof showControls === "boolean") {
     invoke("set_status_bar_hidden", { hidden: true }).catch(() => {});
   }
+  // When VLC plays with controls hidden and no HTML overlay subs active, throttle
+  // JS progress events to 1s so Chromium WebView stops recompositing over video every 250ms.
+  $: if (isAndroid && useVlc) {
+    try {
+      const needFast = showControls || isSeeking || loading || androidParsedSubCues.length > 0;
+      window.MagnoliaAndroid?.vlcSetProgressFast?.(needFast);
+    } catch {}
+  }
   let justSeeked = false;
   let showBufferingIndicator = false;
   // mpv reports a stall right away, but a seek inside the cache resolves within a frame or
