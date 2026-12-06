@@ -64,6 +64,9 @@ class VlcPlayerController(
     private var tracksEmitted = false
     private var lastChaptersJson = ""
     private var chapterPollAttempts = 0
+    private var pendingStartSeekMs = 0L
+    private var startSeekAttempts = 0
+    private var lastStartSeekAttemptMs = 0L
 
     private val layoutChangeListener = View.OnLayoutChangeListener { _, l, t, r, b, ol, ot, or_, ob ->
         val w = r - l
@@ -237,6 +240,8 @@ class VlcPlayerController(
             ensureViewsAttached()
         } else {
             cancelPendingStyleReload()
+            pendingStartSeekMs = 0L
+            startSeekAttempts = 0
             currentUrl = null
             stop()
             detachVout()
@@ -260,6 +265,9 @@ class VlcPlayerController(
         hasVideoLayout = false
         lastChaptersJson = ""
         chapterPollAttempts = 0
+        pendingStartSeekMs = if (startSeconds > 0.5) (startSeconds * 1000.0).toLong() else 0L
+        startSeekAttempts = 0
+        lastStartSeekAttemptMs = 0L
 
         try {
             val media = Media(vlc, Uri.parse(url)).apply {
@@ -359,8 +367,59 @@ class VlcPlayerController(
 
     fun seek(seconds: Double) {
         val mp = mediaPlayer ?: return
+        pendingStartSeekMs = 0L
+        startSeekAttempts = 0
         mp.time = (seconds.coerceAtLeast(0.0) * 1000.0).toLong()
         emitProgress(force = true)
+    }
+
+    private fun applyPendingStartSeekIfNeeded(forceImmediate: Boolean = false) {
+        val targetRawMs = pendingStartSeekMs
+        if (targetRawMs <= 0L) return
+        val mp = mediaPlayer ?: return
+
+        val curMs = mp.time
+        val lenMs = mp.length
+
+        // Check if VLC already landed near the desired resume timestamp (via :start-time or previous seek)
+        if (curMs >= targetRawMs - 10_000L && curMs > 0L) {
+            pendingStartSeekMs = 0L
+            startSeekAttempts = 0
+            return
+        }
+
+        if (lenMs <= 0L && !mp.isSeekable) return
+
+        val now = System.currentTimeMillis()
+        if (!forceImmediate && lastStartSeekAttemptMs > 0L && now - lastStartSeekAttemptMs < 700L) {
+            return
+        }
+
+        if (startSeekAttempts >= 6) {
+            Log.w(TAG, "Giving up on initial resume seek after $startSeekAttempts attempts (target=${targetRawMs}ms, cur=${curMs}ms)")
+            pendingStartSeekMs = 0L
+            return
+        }
+
+        val targetMs = if (lenMs > 2_000L) {
+            targetRawMs.coerceAtMost(lenMs - 2_000L)
+        } else {
+            targetRawMs
+        }
+
+        startSeekAttempts++
+        lastStartSeekAttemptMs = now
+        try {
+            if ((startSeekAttempts == 3 || startSeekAttempts == 5) && lenMs > 0L) {
+                val pos = (targetMs.toDouble() / lenMs.toDouble()).toFloat().coerceIn(0f, 0.99f)
+                mp.position = pos
+            } else {
+                mp.time = targetMs
+            }
+            Log.i(TAG, "Applied VLC resume seek attempt #$startSeekAttempts -> ${targetMs}ms (len=${lenMs}ms, cur=${curMs}ms)")
+        } catch (t: Throwable) {
+            Log.w(TAG, "VLC resume seek attempt #$startSeekAttempts failed", t)
+        }
     }
 
     fun setRate(rate: Float) {
@@ -459,7 +518,13 @@ class VlcPlayerController(
                 if (event.voutCount > 0) {
                     syncVideoSizeFromTrackIfNeeded()
                     applySurfaceDimensions()
+                    applyPendingStartSeekIfNeeded()
                     emitJs("vout", JSONObject().put("count", event.voutCount))
+                }
+            }
+            MediaPlayer.Event.SeekableChanged -> {
+                if (event.seekable) {
+                    applyPendingStartSeekIfNeeded(forceImmediate = true)
                 }
             }
             MediaPlayer.Event.Playing -> {
@@ -468,6 +533,7 @@ class VlcPlayerController(
                 restorePostReloadState()
                 syncVideoSizeFromTrackIfNeeded()
                 applySurfaceDimensions()
+                applyPendingStartSeekIfNeeded(forceImmediate = true)
                 emitJs("loaded", JSONObject())
                 if (!tracksEmitted) {
                     tracksEmitted = true
@@ -481,10 +547,12 @@ class VlcPlayerController(
                 emitProgress(force = true)
             }
             MediaPlayer.Event.LengthChanged -> {
+                applyPendingStartSeekIfNeeded(forceImmediate = true)
                 emitChapters()
                 emitProgress(force = false)
             }
             MediaPlayer.Event.TimeChanged -> {
+                applyPendingStartSeekIfNeeded()
                 if ((lastChaptersJson.isEmpty() || lastChaptersJson == "[]") && chapterPollAttempts < 10) {
                     chapterPollAttempts++
                     emitChapters()
@@ -521,12 +589,15 @@ class VlcPlayerController(
         if (!force && now - lastProgressEmitMs < 250L) return
         lastProgressEmitMs = now
 
+        val rawTimeMs = mp.time.coerceAtLeast(0L)
+        val seekingInitial = pendingStartSeekMs > 0L && rawTimeMs < pendingStartSeekMs - 10_000L
+        val reportedTimeMs = if (seekingInitial) pendingStartSeekMs else rawTimeMs
         val payload = JSONObject().apply {
-            put("time_pos", mp.time.coerceAtLeast(0L) / 1000.0)
+            put("time_pos", reportedTimeMs / 1000.0)
             put("duration", mp.length.coerceAtLeast(0L) / 1000.0)
             put("is_playing", mp.isPlaying)
             put("is_buffering", lastBuffering)
-            put("is_seeking", false)
+            put("is_seeking", seekingInitial)
         }
         emitJs("progress", payload)
     }
