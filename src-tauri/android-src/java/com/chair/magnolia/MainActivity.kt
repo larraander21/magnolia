@@ -62,6 +62,8 @@ class MainActivity : TauriActivity() {
     private var surfaceMode: Boolean = false
     private var videoWidth: Int = 0
     private var videoHeight: Int = 0
+    private var vlcVideoWidth: Int = 0
+    private var vlcVideoHeight: Int = 0
         // Direct HW (vo=mediacodec_embed) ignores mpv's zoom/aspect options, so the Zoom & Aspect
     // menu is applied here by resizing the TextureView instead.
     private var directZoomMode: String = "fit"
@@ -83,6 +85,8 @@ class MainActivity : TauriActivity() {
         @JavascriptInterface
         fun vlcLoad(url: String, startSeconds: Double) {
             runOnUiThread {
+                vlcVideoWidth = 0
+                vlcVideoHeight = 0
                 setVlcActiveOnUiThread(true)
                 vlcController?.load(url, startSeconds)
             }
@@ -427,7 +431,7 @@ class MainActivity : TauriActivity() {
                 activity = this,
                 videoTextureView = vlcVidView,
                 webViewProvider = { activeWebView },
-                onVideoSizeChanged = { w, h -> updateVideoLayout(width = w, height = h) }
+                onVideoSizeChanged = { w, h -> updateVlcVideoSize(w, h) }
             )
 
             container.addView(textureView)
@@ -641,6 +645,18 @@ class MainActivity : TauriActivity() {
         }
     }
 
+    private fun updateVlcVideoSize(width: Int, height: Int) {
+        runOnUiThread {
+            if (width > 0 && height > 0 && (vlcVideoWidth != width || vlcVideoHeight != height)) {
+                vlcVideoWidth = width
+                vlcVideoHeight = height
+                if (vlcActive) {
+                    updateVideoLayout()
+                }
+            }
+        }
+    }
+
     fun updateVideoLayout(directMode: Boolean? = null, width: Int? = null, height: Int? = null, surfaceModeArg: Boolean? = null) {
         runOnUiThread {
             if (directMode != null) directVideoMode = directMode
@@ -649,21 +665,28 @@ class MainActivity : TauriActivity() {
             if (height != null) videoHeight = height
             syncVideoSurface()
 
+            if (vlcActive) {
+                vlcController?.setForceAspectFill(directZoomMode == "stretch" || directAspectOverride > 0.0)
+            }
+
             val tv = mpvTextureView ?: return@runOnUiThread
             val container = mpvContainer ?: return@runOnUiThread
             val cw = container.width
             val ch = container.height
 
+            val activeVideoW = if (vlcActive) vlcVideoWidth else videoWidth
+            val activeVideoH = if (vlcActive) vlcVideoHeight else videoHeight
+
             val targetW: Int
             val targetH: Int
             val useDirectLayout = directVideoMode || vlcActive
-            if (!useDirectLayout || videoWidth <= 0 || videoHeight <= 0 || cw <= 0 || ch <= 0) {
+            if (!useDirectLayout || activeVideoW <= 0 || activeVideoH <= 0 || cw <= 0 || ch <= 0) {
                 targetW = FrameLayout.LayoutParams.MATCH_PARENT
                 targetH = FrameLayout.LayoutParams.MATCH_PARENT
             } else {
                 val srcAspect =
                     if (directAspectOverride > 0.0) directAspectOverride
-                    else videoWidth.toDouble() / videoHeight.toDouble()
+                    else activeVideoW.toDouble() / activeVideoH.toDouble()
                 val containerAspect = cw.toDouble() / ch.toDouble()
 
                 // "fit" (contain) and "fill" (cover) sizes for the chosen aspect
@@ -683,7 +706,7 @@ class MainActivity : TauriActivity() {
                 var h: Double
                 when (directZoomMode) {
                     "stretch" -> { w = cw.toDouble(); h = ch.toDouble() }
-                    "original" -> { h = videoHeight.toDouble(); w = h * srcAspect }
+                    "original" -> { h = activeVideoH.toDouble(); w = h * srcAspect }
                     "fill" -> { w = fillW; h = fillH }
                     else -> {
                         w = fitW + (fillW - fitW) * directPanscan
