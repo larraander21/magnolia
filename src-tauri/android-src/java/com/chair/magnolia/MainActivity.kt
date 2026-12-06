@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.PixelFormat
 import android.graphics.SurfaceTexture
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
@@ -48,9 +49,10 @@ class MainActivity : TauriActivity() {
     // much sharper than a TextureView when zooming). Everything else keeps the TextureView.
     private var mpvSurfaceView: SurfaceView? = null
     private var surfaceViewActive: Boolean = false
-    // Use a single TextureView (not SurfaceView) for libVLC so video & blended subtitles
-    // render cleanly inside the normal View hierarchy underneath the transparent WebView.
-    private var vlcVideoTextureView: TextureView? = null
+    // Use SurfaceView (video + media-overlay subtitle SurfaceView) for libVLC only,
+    // matching official VLC Android for direct SurfaceFlinger presentation underneath WebView.
+    private var vlcVideoSurfaceView: SurfaceView? = null
+    private var vlcSubSurfaceView: SurfaceView? = null
     private var vlcController: VlcPlayerController? = null
     private var vlcActive: Boolean = false
     private var activeWebView: WebView? = null
@@ -145,6 +147,11 @@ class MainActivity : TauriActivity() {
         @JavascriptInterface
         fun vlcSetSubtitleSettings(settingsJson: String) {
             runOnUiThread { vlcController?.updateSubtitleSettings(settingsJson) }
+        }
+
+        @JavascriptInterface
+        fun vlcSetProgressFast(fast: Boolean) {
+            runOnUiThread { vlcController?.setFastProgress(fast) }
         }
 
                 @JavascriptInterface
@@ -414,22 +421,38 @@ class MainActivity : TauriActivity() {
             view.isFocusable = true
             view.isFocusableInTouchMode = true
 
-            val vlcVidView = TextureView(this).apply {
+            val vlcVidView = SurfaceView(this).apply {
                 layoutParams = FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
                     FrameLayout.LayoutParams.MATCH_PARENT,
                     Gravity.CENTER
                 )
-                isOpaque = true
                 visibility = View.GONE
                 isFocusable = false
                 isFocusableInTouchMode = false
                 isClickable = false
             }
-            vlcVideoTextureView = vlcVidView
+            val vlcSubView = SurfaceView(this).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    Gravity.CENTER
+                )
+                // MediaOverlay places the subtitle surface directly above the video SurfaceView
+                // while staying underneath the transparent WebView window.
+                setZOrderMediaOverlay(true)
+                holder.setFormat(PixelFormat.TRANSLUCENT)
+                visibility = View.GONE
+                isFocusable = false
+                isFocusableInTouchMode = false
+                isClickable = false
+            }
+            vlcVideoSurfaceView = vlcVidView
+            vlcSubSurfaceView = vlcSubView
             vlcController = VlcPlayerController(
                 activity = this,
-                videoTextureView = vlcVidView,
+                videoSurfaceView = vlcVidView,
+                subtitlesSurfaceView = vlcSubView,
                 webViewProvider = { activeWebView },
                 onVideoSizeChanged = { w, h -> updateVlcVideoSize(w, h) }
             )
@@ -437,6 +460,7 @@ class MainActivity : TauriActivity() {
             container.addView(textureView)
             container.addView(surfaceView)
             container.addView(vlcVidView)
+            container.addView(vlcSubView)
             container.addView(
                 view,
                 FrameLayout.LayoutParams(
@@ -545,6 +569,10 @@ class MainActivity : TauriActivity() {
         MagnoliaBridge.reapplyImmersive()
         MagnoliaBridge.updateActivity(this)
         MagnoliaBridge.syncSafeArea()
+        if (vlcActive) {
+            vlcController?.onActivityResumed()
+            updateVideoLayout()
+        }
     }
 
     override fun onStop() {
@@ -597,13 +625,14 @@ class MainActivity : TauriActivity() {
         if (active) {
             mpvTextureView?.visibility = View.INVISIBLE
             mpvSurfaceView?.visibility = View.GONE
-            vlcVideoTextureView?.visibility = View.VISIBLE
-            vlcVideoTextureView?.invalidate()
+            vlcVideoSurfaceView?.visibility = View.VISIBLE
+            vlcSubSurfaceView?.visibility = View.VISIBLE
             vlcController?.setActive(true)
             updateVideoLayout()
         } else {
             vlcController?.setActive(false)
-            vlcVideoTextureView?.visibility = View.GONE
+            vlcVideoSurfaceView?.visibility = View.GONE
+            vlcSubSurfaceView?.visibility = View.GONE
             val tv = mpvTextureView
             val sv = mpvSurfaceView
             val wantSurface = directVideoMode && (isTvDevice || surfaceMode)
@@ -722,7 +751,7 @@ class MainActivity : TauriActivity() {
             }
 
             val targets = if (vlcActive) {
-                listOfNotNull<View>(vlcVideoTextureView)
+                listOfNotNull<View>(vlcVideoSurfaceView, vlcSubSurfaceView)
             } else {
                 listOfNotNull<View>(tv, mpvSurfaceView)
             }
