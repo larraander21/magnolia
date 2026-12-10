@@ -147,6 +147,10 @@ impl WatchHistoryManager {
             item.last_season_episode_count = item
                 .last_season_episode_count
                 .or(existing.last_season_episode_count);
+            item.catalog_id = item.catalog_id.or_else(|| existing.catalog_id.clone());
+            item.catalog_item_id = item.catalog_item_id.or_else(|| existing.catalog_item_id.clone());
+            item.imdb_id = item.imdb_id.or_else(|| existing.imdb_id.clone());
+            item.tmdb_id = item.tmdb_id.or(existing.tmdb_id);
         }
 
         // Remove existing entry if present

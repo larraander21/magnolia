@@ -44,6 +44,7 @@ pub struct Subtitle {
 
 pub async fn fetch_subtitles(
     tmdb_id: String,
+    imdb_id: Option<String>,
     media_type: String,
     season: Option<u32>,
     episode: Option<u32>,
@@ -52,10 +53,16 @@ pub async fn fetch_subtitles(
 
     let media_type_param = if media_type == "tv" { "tv" } else { "movie" };
 
-    let mut query: Vec<(&str, String)> = vec![
-        ("tmdb_id", tmdb_id.clone()),
-        ("type", media_type_param.to_string()),
-    ];
+    let mut query: Vec<(&str, String)> = Vec::new();
+    let trimmed_tmdb = tmdb_id.trim();
+    if !trimmed_tmdb.is_empty() {
+        query.push(("tmdb_id", trimmed_tmdb.to_string()));
+    } else if let Some(imdb) = imdb_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        query.push(("imdb_id", imdb.to_string()));
+    } else {
+        return Ok(Vec::new());
+    }
+    query.push(("type", media_type_param.to_string()));
 
     if media_type == "tv" {
         if let (Some(s), Some(e)) = (season, episode) {

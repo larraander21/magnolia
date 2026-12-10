@@ -1095,7 +1095,17 @@ fn normalize_catalog_item(
                 .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
         })
         .and_then(|n| u32::try_from(n).ok())
-        .filter(|&n| n > 0);
+        .filter(|&n| n > 0)
+        .or_else(|| {
+            let lower = raw_id.trim().to_ascii_lowercase();
+            let rest = lower
+                .strip_prefix("tmdb:")
+                .or_else(|| lower.strip_prefix("tmdb-"))?;
+            rest.split(':')
+                .next()
+                .and_then(|digits| digits.trim().parse::<u32>().ok())
+                .filter(|&n| n > 0)
+        });
 
     let numeric_id = tmdb_id.unwrap_or_else(|| deterministic_catalog_id(ext_id, &raw_id));
 
@@ -1169,6 +1179,15 @@ fn normalize_catalog_item(
         .map(|s| s.trim().to_string())
     {
         obj.insert("imdb_id".into(), serde_json::json!(imdb));
+    } else {
+        let candidate = raw_id.split(':').next().unwrap_or(&raw_id).trim();
+        let lower = candidate.to_ascii_lowercase();
+        if lower.starts_with("tt")
+            && lower.len() >= 6
+            && lower[2..].chars().all(|c| c.is_ascii_digit())
+        {
+            obj.insert("imdb_id".into(), serde_json::json!(lower));
+        }
     }
 
     if let Some(genres) = obj.get("genres").and_then(normalize_genres) {
@@ -1668,5 +1687,20 @@ mod tests {
         assert_eq!(season["season_number"], 1);
         assert_eq!(season["episodes"][0]["name"], "Pilot");
         assert_eq!(season["episodes"][0]["still_path"], "https://example.com/ep1.jpg");
+
+        let bare_ids = parse_catalog_page(
+            "test-catalog",
+            "Test Catalog",
+            rhai::serde::to_dynamic(&serde_json::json!([
+                { "id": "tt0903747", "title": "Breaking Bad", "media_type": "tv" },
+                { "id": "tmdb:550", "title": "Fight Club", "media_type": "movie" }
+            ]))
+            .unwrap(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(bare_ids.results[0]["imdb_id"], "tt0903747");
+        assert_eq!(bare_ids.results[1]["tmdb_id"], 550);
+        assert_eq!(bare_ids.results[1]["id"], 550);
     }
 }
