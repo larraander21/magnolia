@@ -541,6 +541,48 @@ char *magnolia_android_stage_content_uri(const char *uri_str) {
     return result;
 }
 
+char *magnolia_android_save_to_downloads(const char *source_path, const char *file_name) {
+    if (!source_path || !file_name) {
+        return NULL;
+    }
+    JNIEnv *env = NULL;
+    bool did_attach = false;
+    if (!attach_jni_env(&env, &did_attach) || !g_bridge_cls) {
+        return NULL;
+    }
+    char *result = NULL;
+    jmethodID mid = (*env)->GetStaticMethodID(
+        env,
+        g_bridge_cls,
+        "saveFileToDownloads",
+        "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"
+    );
+    if (mid) {
+        jstring jsrc = (*env)->NewStringUTF(env, source_path);
+        jstring jname = (*env)->NewStringUTF(env, file_name);
+        if (jsrc && jname) {
+            jstring jres = (jstring)(*env)->CallStaticObjectMethod(env, g_bridge_cls, mid, jsrc, jname);
+            clear_jni_exception(env);
+            if (jres) {
+                const char *utf = (*env)->GetStringUTFChars(env, jres, NULL);
+                if (utf && utf[0] != '\0') {
+                    result = strdup(utf);
+                }
+                if (utf) {
+                    (*env)->ReleaseStringUTFChars(env, jres, utf);
+                }
+                (*env)->DeleteLocalRef(env, jres);
+            }
+        }
+        if (jsrc) (*env)->DeleteLocalRef(env, jsrc);
+        if (jname) (*env)->DeleteLocalRef(env, jname);
+    } else {
+        clear_jni_exception(env);
+    }
+    detach_jni_env(did_attach);
+    return result;
+}
+
 void magnolia_android_free_str(char *ptr) {
     free(ptr);
 }

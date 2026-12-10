@@ -362,6 +362,7 @@ unsafe extern "C" {
     pub(crate) fn magnolia_ios_pick_folder() -> *mut c_char;
     pub(crate) fn magnolia_ios_free_str(ptr: *mut c_char);
     pub(crate) fn magnolia_ios_copy_text(text: *const c_char);
+    pub(crate) fn magnolia_ios_share_file(path: *const c_char);
     pub(crate) fn magnolia_ios_set_keep_alive(enabled: c_int);
     pub(crate) fn magnolia_ios_sync_safe_area();
 }
@@ -418,6 +419,10 @@ unsafe extern "C" {
     pub(crate) fn magnolia_android_sync_safe_area();
     pub(crate) fn magnolia_android_pick_folder() -> *mut c_char;
     pub(crate) fn magnolia_android_stage_content_uri(uri: *const c_char) -> *mut c_char;
+    pub(crate) fn magnolia_android_save_to_downloads(
+        source_path: *const c_char,
+        file_name: *const c_char,
+    ) -> *mut c_char;
     pub(crate) fn magnolia_android_free_str(ptr: *mut c_char);
     pub(crate) fn magnolia_android_is_tv() -> c_int;
     pub(crate) fn magnolia_android_get_video_mode() -> c_int;

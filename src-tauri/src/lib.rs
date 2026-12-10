@@ -1302,6 +1302,7 @@ pub fn run() {
             commands::subtitles::fetch_subtitles,
             commands::subtitles::download_subtitle,
             commands::subtitles::read_subtitle_text,
+            commands::subtitles::save_subtitle_file,
             commands::subtitles::import_subtitle_pack,
             commands::subtitles::get_subtitle_pack_for_episode,
             commands::subtitles::get_subtitle_pack_coverage,

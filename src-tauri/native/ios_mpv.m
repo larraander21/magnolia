@@ -1181,3 +1181,39 @@ void magnolia_ios_copy_text(const char *text_str) {
     });
 }
 
+void magnolia_ios_share_file(const char *path_str) {
+    if (!path_str) {
+        return;
+    }
+    NSString *nsPath = [NSString stringWithUTF8String:path_str];
+    if (!nsPath || nsPath.length == 0) {
+        return;
+    }
+    NSURL *fileUrl = [NSURL fileURLWithPath:nsPath];
+    if (!fileUrl) {
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIViewController *presenter = topMostViewController();
+        if (!presenter) {
+            return;
+        }
+        UIActivityViewController *vc =
+            [[UIActivityViewController alloc] initWithActivityItems:@[fileUrl]
+                                              applicationActivities:nil];
+        UIPopoverPresentationController *pop = vc.popoverPresentationController;
+        if (pop) {
+            pop.sourceView = presenter.view;
+            pop.sourceRect = CGRectMake(
+                CGRectGetMidX(presenter.view.bounds),
+                CGRectGetMidY(presenter.view.bounds),
+                1.0,
+                1.0
+            );
+            pop.permittedArrowDirections = 0;
+        }
+        [presenter presentViewController:vc animated:YES completion:nil];
+    });
+}
+
+

@@ -3,11 +3,14 @@ package com.chair.magnolia
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Log
 import android.view.Surface
@@ -474,5 +477,65 @@ object MagnoliaBridge {
         } catch (_: Throwable) {
             null
         }
+    }
+
+    @JvmStatic
+    fun saveFileToDownloads(sourcePath: String, fileName: String): String? {
+        val ctx = appContext ?: return null
+        val srcFile = File(sourcePath)
+        if (!srcFile.exists()) return null
+
+        val cleanName = fileName.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "subtitle.srt" }
+        val mime = when (cleanName.substringAfterLast('.', "").lowercase()) {
+            "vtt" -> "text/vtt"
+            "srt" -> "application/x-subrip"
+            else -> "text/plain"
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, cleanName)
+                    put(MediaStore.Downloads.MIME_TYPE, mime)
+                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Magnolia")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val resolver = ctx.contentResolver
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                if (uri != null) {
+                    resolver.openOutputStream(uri)?.use { out ->
+                        srcFile.inputStream().use { inp -> inp.copyTo(out) }
+                    }
+                    values.clear()
+                    values.put(MediaStore.Downloads.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                    return "Downloads/Magnolia/$cleanName"
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "MediaStore.Downloads save failed, trying fallback", t)
+            }
+        }
+
+        val dirs = listOfNotNull(
+            @Suppress("DEPRECATION")
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)?.let {
+                File(it, "Magnolia")
+            },
+            ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
+            File(ctx.filesDir, "subtitles")
+        )
+        for (dir in dirs) {
+            try {
+                dir.mkdirs()
+                val outFile = File(dir, cleanName)
+                srcFile.inputStream().use { inp ->
+                    FileOutputStream(outFile).use { out -> inp.copyTo(out) }
+                }
+                return outFile.absolutePath
+            } catch (t: Throwable) {
+                Log.w(TAG, "Failed saving subtitle to ${dir.absolutePath}", t)
+            }
+        }
+        return null
     }
 }
