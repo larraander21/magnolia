@@ -831,7 +831,7 @@ import { invoke } from "@tauri-apps/api/core";
       }
     }
 
-    const isMovie = media.media_type === "movie" || !!details.title;
+    const isMovie = (media.media_type || details?.media_type) === "movie";
     currentSearchQuery = details.title || details.name;
     originalSearchQuery = currentSearchQuery;
 
@@ -1104,7 +1104,7 @@ import { invoke } from "@tauri-apps/api/core";
       // streams remotely, so handleId stays null) and picks the start position.
       // if the torrent can't be added it forgets the saved selection, so the
       // next play asks for a new source instead of getting stuck.
-      const isMovie = media.media_type === "movie" || !!details.title;
+      const isMovie = (media.media_type || details?.media_type) === "movie";
       const plan = await invoke("prepare_playback", {
         request: {
           mediaId: details.id,
@@ -1176,7 +1176,7 @@ import { invoke } from "@tauri-apps/api/core";
     const { trackers, query: customQuery, useImdb } = event.detail;
     if (!pendingPlayRequest) return;
 
-    const isMovieCheck = media.media_type === "movie" || !!details.title;
+    const isMovieCheck = (media.media_type || details?.media_type) === "movie";
     const { season: seasonNum, episode: episodeNum } = pendingPlayRequest;
 
     let imdbIdToUse = currentImdbId;

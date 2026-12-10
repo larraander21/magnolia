@@ -9,7 +9,7 @@
   import StreamStats from "./StreamStats.svelte";
   import { watchProgressStore } from "./stores/watchProgressStore.js";
   import { getImageUrl } from "./tmdb.js";
-  import { getMediaDetails, getMediaSeasonDetails, getMediaExternalIds } from "./catalog.js";
+  import { getMediaDetails, getMediaSeasonDetails, resolveMediaIds } from "./catalog.js";
   import { randomSubtitlePreviewBackground } from "./subtitlePreviewBackgrounds.js";
   import { isWindows, isMacOS, isLinux, isIOS, isMobile, normalizeDialogPath } from "./utils/platform.js";
 
@@ -606,21 +606,44 @@ let currentSkipSection = null;
     }
   }
 
-  let imdbIdCache = { key: null, id: null };
+  let resolvedIdsCache = { key: null, ids: null };
 
-  // subtitle extensions get the movie's or show's imdb id, looked up once per title
-  async function getImdbId() {
+  // Subtitle sources/extensions need real TMDB & IMDb IDs, even when playing from
+  // custom catalogs (whose synthetic IDs are >= 0x80000000) or with TMDB disabled.
+  async function getResolvedSubtitleIds() {
     const key = `${mediaType}-${mediaId}`;
-    if (imdbIdCache.key === key) return imdbIdCache.id;
-    let id = null;
+    if (resolvedIdsCache.key === key && resolvedIdsCache.ids) return resolvedIdsCache.ids;
+    const cleanTitle =
+      metadata?.title ||
+      metadata?.name ||
+      String(title || "").replace(/\s*-\s*S\d+E\d+$/i, "").trim();
+    let ids = { tmdbId: "", imdbId: null };
     try {
-      const ids = await getMediaExternalIds({ ...(metadata || {}), id: mediaId, media_type: mediaType });
-      id = ids?.imdb_id || null;
+      ids = await resolveMediaIds({
+        ...(metadata || {}),
+        id: mediaId,
+        media_type: mediaType,
+        title: cleanTitle,
+      });
     } catch (e) {
-      console.warn("failed to get imdb id for subtitles:", e);
+      console.warn("failed to resolve external IDs for subtitles:", e);
     }
-    imdbIdCache = { key, id };
-    return id;
+    if (ids.tmdbId || ids.imdbId) {
+      resolvedIdsCache = { key, ids };
+    }
+    return ids;
+  }
+
+  function subtitleEpisodeParams() {
+    const subSeason =
+      mediaType === "tv" && seasonNum != null && Number(seasonNum) > 0
+        ? Number(seasonNum)
+        : null;
+    const subEpisode =
+      mediaType === "tv" && episodeNum != null && Number(episodeNum) > 0
+        ? Number(episodeNum)
+        : null;
+    return { subSeason, subEpisode };
   }
 
   async function loadExternalSubtitles(fetchKey) {
@@ -629,26 +652,32 @@ let currentSkipSection = null;
     lastSubtitleFetchKey = fetchKey;
     extensionSubsFetched = false;
 
+    const ids = await getResolvedSubtitleIds();
+    const { subSeason, subEpisode } = subtitleEpisodeParams();
+
     let subs = [];
-    try {
-      subs = await invoke('fetch_subtitles', {
-        tmdbId: String(mediaId),
-        mediaType,
-        season: seasonNum != null ? Number(seasonNum) : null,
-        episode: episodeNum != null ? Number(episodeNum) : null,
-      });
-    } catch (error) {
-      console.error("failed to load external subtitles:", error);
+    if (ids.tmdbId || ids.imdbId) {
+      try {
+        subs = await invoke('fetch_subtitles', {
+          tmdbId: ids.tmdbId || "",
+          imdbId: ids.imdbId || null,
+          mediaType,
+          season: subSeason,
+          episode: subEpisode,
+        });
+      } catch (error) {
+        console.error("failed to load external subtitles:", error);
+      }
     }
 
     // Auto-fetch subtitle extensions run alongside the built-in source
     try {
       const extSubs = await invoke('fetch_extension_subtitles', {
-        tmdbId: String(mediaId),
-        imdbId: await getImdbId(),
+        tmdbId: ids.tmdbId || "",
+        imdbId: ids.imdbId || null,
         mediaType,
-        season: seasonNum != null ? Number(seasonNum) : null,
-        episode: episodeNum != null ? Number(episodeNum) : null,
+        season: subSeason,
+        episode: subEpisode,
         autoOnly: true,
       });
       subs = subs.concat(extSubs);
@@ -697,12 +726,14 @@ let currentSkipSection = null;
     if (fetchingExtensionSubs) return;
     fetchingExtensionSubs = true;
     try {
+      const ids = await getResolvedSubtitleIds();
+      const { subSeason, subEpisode } = subtitleEpisodeParams();
       const extSubs = await invoke('fetch_extension_subtitles', {
-        tmdbId: String(mediaId),
-        imdbId: await getImdbId(),
+        tmdbId: ids.tmdbId || "",
+        imdbId: ids.imdbId || null,
         mediaType,
-        season: seasonNum != null ? Number(seasonNum) : null,
-        episode: episodeNum != null ? Number(episodeNum) : null,
+        season: subSeason,
+        episode: subEpisode,
         autoOnly: false,
       });
       // Merge, dropping duplicates by URL

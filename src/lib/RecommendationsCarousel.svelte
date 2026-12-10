@@ -141,9 +141,13 @@ async function loadPersonal(seedList) {
   await Promise.all(seedList.map(async (seed, seedIndex) => {
     try {
       const { item } = seed;
+      const tmdbId = item.catalog_id && item.catalog_id !== 'tmdb'
+        ? item.tmdb_id
+        : (Number(item.id) > 0 && Number(item.id) < 0x80000000 ? item.id : null);
+      if (!tmdbId) return;
       const response = item.media_type === 'movie'
-        ? await getMovieRecommendations(item.id)
-        : await getTVRecommendations(item.id);
+        ? await getMovieRecommendations(tmdbId)
+        : await getTVRecommendations(tmdbId);
       const seedWeight = 1 - seedIndex * 0.08;
 
       (response?.results || []).forEach((rec, rank) => {
