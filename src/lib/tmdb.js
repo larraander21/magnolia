@@ -190,3 +190,8 @@ export function getEpisodeExternalIds(tvId, seasonNumber, episodeNumber) {
 export function getPersonCredits(personId) {
   return tmdbGet(`person/${personId}/combined_credits`);
 }
+
+export function findByExternalId(externalId, externalSource = 'imdb_id') {
+  return tmdbGet(`find/${encodeURIComponent(externalId)}`, { external_source: externalSource });
+}
+

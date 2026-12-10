@@ -9,11 +9,12 @@ use super::CoreState;
 #[tauri::command]
 pub async fn fetch_subtitles(
     tmdb_id: String,
+    imdb_id: Option<String>,
     media_type: String,
     season: Option<u32>,
     episode: Option<u32>,
 ) -> Result<Vec<Subtitle>, String> {
-    subtitles::fetch_subtitles(tmdb_id, media_type, season, episode).await
+    subtitles::fetch_subtitles(tmdb_id, imdb_id, media_type, season, episode).await
 }
 
 #[tauri::command]

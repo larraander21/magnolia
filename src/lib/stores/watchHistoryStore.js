@@ -28,6 +28,10 @@ async function loadFromDisk() {
       number_of_seasons: item.number_of_seasons ?? null,
       last_season_number: item.last_season_number ?? null,
       last_season_episode_count: item.last_season_episode_count ?? null,
+      catalog_id: item.catalog_id ?? null,
+      catalog_item_id: item.catalog_item_id ?? null,
+      imdb_id: item.imdb_id ?? null,
+      tmdb_id: item.tmdb_id ?? null,
       finished: !!item.finished,
     }));
   } catch (error) {
