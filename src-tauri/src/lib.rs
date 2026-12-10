@@ -1065,6 +1065,7 @@ pub fn run() {
             commands::library::get_all_cache_metadata,
             commands::subtitles::fetch_subtitles,
             commands::subtitles::download_subtitle,
+            commands::subtitles::save_subtitle_file,
             commands::subtitles::import_subtitle_pack,
             commands::subtitles::get_subtitle_pack_for_episode,
             commands::subtitles::get_subtitle_pack_coverage,
