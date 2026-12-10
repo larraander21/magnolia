@@ -329,6 +329,10 @@ mod tests {
             number_of_seasons: None,
             last_season_number: None,
             last_season_episode_count: None,
+            catalog_id: None,
+            catalog_item_id: None,
+            imdb_id: None,
+            tmdb_id: None,
         }
     }
 

@@ -23,6 +23,7 @@ use std::path::PathBuf;
 use tokio::sync::RwLock;
 
 const PREINSTALLED: &[(&str, &str)] = &[
+    ("tmdb", include_str!("../../extensions/tmdb.rhai")),
     ("nyaa", include_str!("../../extensions/nyaa.rhai")),
     ("limetorrents", include_str!("../../extensions/limetorrents.rhai")),
     ("thepiratebay", include_str!("../../extensions/thepiratebay.rhai")),
@@ -62,7 +63,7 @@ pub struct ExtensionManifest {
     #[serde(default)]
     pub icon: Option<String>,
     #[serde(rename = "type")]
-    pub ext_type: String, // "tracker" | "subtitles"
+    pub ext_type: String, // "tracker" | "subtitles" | "debrid" | "catalog"
     #[serde(default)]
     pub tracker_name: Option<String>,
     #[serde(default)]
@@ -73,6 +74,8 @@ pub struct ExtensionManifest {
     pub can_auto_fetch: Option<bool>,
     #[serde(default)]
     pub debrid_name: Option<String>,
+    #[serde(default)]
+    pub catalog_name: Option<String>,
     /// the search passes a tracker answers; none means all of them
     #[serde(default)]
     pub search_kinds: Option<Vec<String>>,
@@ -139,9 +142,20 @@ impl ExtensionManifest {
                     );
                 }
             }
+            "catalog" => {
+                if self
+                    .catalog_name
+                    .as_deref()
+                    .map_or(true, |s| s.trim().is_empty())
+                {
+                    return Err(
+                        "manifest: 'catalog_name' is required for catalog extensions".to_string(),
+                    );
+                }
+            }
             other => {
                 return Err(format!(
-                    "manifest: 'type' must be 'tracker', 'subtitles' or 'debrid', got '{}'",
+                    "manifest: 'type' must be 'tracker', 'subtitles', 'debrid' or 'catalog', got '{}'",
                     other
                 ))
             }
@@ -387,6 +401,18 @@ impl ExtensionManager {
             .collect()
     }
 
+    /// Enabled custom catalog extensions (excludes the built-in `"tmdb"` marker,
+    /// which is handled natively by Magnolia's TMDB client).
+    pub async fn enabled_catalog_extensions(&self) -> Vec<LoadedExtension> {
+        self.extensions
+            .read()
+            .await
+            .iter()
+            .filter(|e| e.enabled && e.manifest.ext_type == "catalog" && e.id != "tmdb")
+            .cloned()
+            .collect()
+    }
+
     /// Install (or update) an extension from script source. The manifest must
     /// already be parsed and validated by the caller (off the async runtime).
     pub async fn install(
@@ -611,6 +637,143 @@ impl ExtensionManager {
         .await
         .map_err(|e| format!("debrid resolve task panicked: {}", e))?
     }
+
+    async fn require_catalog(&self, ext_id: &str) -> Result<LoadedExtension, String> {
+        let ext = self
+            .get(ext_id)
+            .await
+            .ok_or_else(|| format!("catalog extension '{}' is not installed", ext_id))?;
+        if ext.manifest.ext_type != "catalog" || ext.id == "tmdb" {
+            return Err(format!("'{}' is not a custom catalog extension", ext_id));
+        }
+        if !ext.enabled {
+            return Err(format!("catalog extension '{}' is disabled", ext.manifest.name));
+        }
+        Ok(ext)
+    }
+
+    /// Collect home rows declared by all enabled custom catalog extensions.
+    pub async fn catalog_home_rows(&self) -> Vec<runtime::CatalogRowDef> {
+        let extensions = self.enabled_catalog_extensions().await;
+        let mut handles = Vec::new();
+        for ext in extensions {
+            handles.push(tokio::task::spawn_blocking(move || {
+                runtime::run_catalog_home_rows(&ext.id, &ext.source, &ext.manifest, &ext.field_values)
+                    .map_err(|e| (ext.id.clone(), e))
+            }));
+        }
+        let mut rows = Vec::new();
+        for handle in handles {
+            match handle.await {
+                Ok(Ok(r)) => rows.extend(r),
+                Ok(Err((id, e))) => log::warn!("catalog extension {} get_home_rows failed: {}", id, e),
+                Err(e) => log::warn!("catalog extension get_home_rows task panicked: {}", e),
+            }
+        }
+        rows
+    }
+
+    /// Fetch a page of items for one home row from a specific catalog extension.
+    pub async fn catalog_row_items(
+        &self,
+        ext_id: &str,
+        row_id: String,
+        page: u32,
+    ) -> Result<runtime::CatalogPage, String> {
+        let ext = self.require_catalog(ext_id).await?;
+        tokio::task::spawn_blocking(move || {
+            runtime::run_catalog_row_items(
+                &ext.id,
+                &ext.source,
+                &ext.manifest,
+                &ext.field_values,
+                &row_id,
+                page,
+            )
+        })
+        .await
+        .map_err(|e| format!("catalog get_row_items task panicked: {}", e))?
+    }
+
+    /// Search across all enabled custom catalog extensions in parallel.
+    pub async fn catalog_search(&self, query: String, page: u32) -> runtime::CatalogPage {
+        let extensions = self.enabled_catalog_extensions().await;
+        let mut handles = Vec::new();
+        for ext in extensions {
+            let q = query.clone();
+            handles.push(tokio::task::spawn_blocking(move || {
+                runtime::run_catalog_search(
+                    &ext.id,
+                    &ext.source,
+                    &ext.manifest,
+                    &ext.field_values,
+                    &q,
+                    page,
+                )
+                .map_err(|e| (ext.id.clone(), e))
+            }));
+        }
+        let mut results = Vec::new();
+        let mut total_pages: u32 = 1;
+        for handle in handles {
+            match handle.await {
+                Ok(Ok(p)) => {
+                    total_pages = total_pages.max(p.total_pages);
+                    results.extend(p.results);
+                }
+                Ok(Err((id, e))) => log::warn!("catalog extension {} search failed: {}", id, e),
+                Err(e) => log::warn!("catalog extension search task panicked: {}", e),
+            }
+        }
+        runtime::CatalogPage {
+            results,
+            total_pages,
+        }
+    }
+
+    /// Fetch full metadata details for an item from its catalog extension.
+    pub async fn catalog_details(
+        &self,
+        ext_id: &str,
+        item_id: String,
+        media_type: String,
+    ) -> Result<Option<serde_json::Value>, String> {
+        let ext = self.require_catalog(ext_id).await?;
+        tokio::task::spawn_blocking(move || {
+            runtime::run_catalog_details(
+                &ext.id,
+                &ext.source,
+                &ext.manifest,
+                &ext.field_values,
+                &item_id,
+                &media_type,
+            )
+        })
+        .await
+        .map_err(|e| format!("catalog get_details task panicked: {}", e))?
+    }
+
+    /// Fetch season episode list for a TV show from its catalog extension.
+    pub async fn catalog_season(
+        &self,
+        ext_id: &str,
+        item_id: String,
+        season: u32,
+    ) -> Result<Option<serde_json::Value>, String> {
+        let ext = self.require_catalog(ext_id).await?;
+        tokio::task::spawn_blocking(move || {
+            runtime::run_catalog_season(
+                &ext.id,
+                &ext.source,
+                &ext.manifest,
+                &ext.field_values,
+                &item_id,
+                season,
+            )
+        })
+        .await
+        .map_err(|e| format!("catalog get_season task panicked: {}", e))?
+    }
 }
 
 #[cfg(test)]
@@ -622,9 +785,9 @@ mod tests {
         for (id, source) in PREINSTALLED {
             let manifest = runtime::parse_manifest(source)
                 .unwrap_or_else(|e| panic!("{}: {}", id, e));
-            // Trackers and debrid services both ship preinstalled.
+            // Trackers, debrid services and built-in TMDB catalog ship preinstalled.
             assert!(
-                matches!(manifest.ext_type.as_str(), "tracker" | "debrid"),
+                matches!(manifest.ext_type.as_str(), "tracker" | "debrid" | "catalog"),
                 "{}",
                 id
             );

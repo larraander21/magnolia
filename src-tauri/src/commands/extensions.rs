@@ -1,6 +1,8 @@
 //! extension management and debrid streaming.
 
-use magnolia_core::extensions::runtime::{DebridFile, DebridListContext, DebridResolveContext};
+use magnolia_core::extensions::runtime::{
+    CatalogPage, CatalogRowDef, DebridFile, DebridListContext, DebridResolveContext,
+};
 use magnolia_core::extensions::ExtensionInfo;
 use magnolia_core::subtitles::Subtitle;
 use std::collections::HashMap;
@@ -96,4 +98,55 @@ pub async fn resolve_debrid_stream(
         media_type,
     };
     core.extensions.resolve_debrid_stream(&ext_id, ctx).await
+}
+
+#[tauri::command]
+pub async fn get_catalog_home_rows(core: CoreState<'_>) -> Result<Vec<CatalogRowDef>, String> {
+    Ok(core.extensions.catalog_home_rows().await)
+}
+
+#[tauri::command]
+pub async fn fetch_catalog_row(
+    core: CoreState<'_>,
+    ext_id: String,
+    row_id: String,
+    page: Option<u32>,
+) -> Result<CatalogPage, String> {
+    core.extensions
+        .catalog_row_items(&ext_id, row_id, page.unwrap_or(1))
+        .await
+}
+
+#[tauri::command]
+pub async fn search_catalog_extensions(
+    core: CoreState<'_>,
+    query: String,
+    page: Option<u32>,
+) -> Result<CatalogPage, String> {
+    Ok(core
+        .extensions
+        .catalog_search(query, page.unwrap_or(1))
+        .await)
+}
+
+#[tauri::command]
+pub async fn get_catalog_details(
+    core: CoreState<'_>,
+    ext_id: String,
+    item_id: String,
+    media_type: String,
+) -> Result<Option<serde_json::Value>, String> {
+    core.extensions
+        .catalog_details(&ext_id, item_id, media_type)
+        .await
+}
+
+#[tauri::command]
+pub async fn get_catalog_season(
+    core: CoreState<'_>,
+    ext_id: String,
+    item_id: String,
+    season: u32,
+) -> Result<Option<serde_json::Value>, String> {
+    core.extensions.catalog_season(&ext_id, item_id, season).await
 }

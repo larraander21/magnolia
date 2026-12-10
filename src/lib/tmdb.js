@@ -52,6 +52,7 @@ export async function tmdbGet(path, params = {}) {
 
 export function getImageUrl(path, size = 'w500') {
   if (!path) return null;
+  if (/^https?:\/\//i.test(path) || path.startsWith('data:')) return path;
   return `${TMDB_IMAGE_BASE_URL}/${size}${path}`;
 }
 
@@ -59,7 +60,9 @@ export function getImageUrl(path, size = 'w500') {
 // so the query string keeps cors loads in their own cache entry
 export function getCorsImageUrl(path, size = 'w500') {
   const url = getImageUrl(path, size);
-  return url ? `${url}?cors=1` : null;
+  if (!url) return null;
+  if (/^https?:\/\//i.test(path) || path.startsWith('data:')) return url;
+  return `${url}?cors=1`;
 }
 
 export function getConfiguration() {

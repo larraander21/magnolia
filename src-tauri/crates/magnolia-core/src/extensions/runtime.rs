@@ -982,6 +982,573 @@ pub fn run_debrid_resolve(
     Ok(url)
 }
 
+// ── Catalog extensions ───────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CatalogRowDef {
+    pub id: String,
+    pub ext_id: String,
+    pub catalog_name: String,
+    pub title: String,
+    #[serde(default)]
+    pub media_type: Option<String>,
+    #[serde(default)]
+    pub accent_color: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CatalogPage {
+    pub results: Vec<serde_json::Value>,
+    pub total_pages: u32,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawCatalogRow {
+    id: String,
+    title: String,
+    #[serde(default)]
+    media_type: Option<String>,
+    #[serde(default)]
+    accent_color: Option<String>,
+}
+
+fn catalog_display_name(manifest: &ExtensionManifest) -> String {
+    manifest
+        .catalog_name
+        .clone()
+        .unwrap_or_else(|| manifest.name.clone())
+}
+
+fn ast_has_fn(ast: &rhai::AST, name: &str) -> bool {
+    ast.iter_functions().any(|f| f.name == name)
+}
+
+/// Deterministic non-TMDB 32-bit ID in `[0x8000_0000, 0xFFFF_FFFF]` so custom
+/// catalog items work seamlessly with watch history, My List, saved progress,
+/// and torrent selections without colliding with real TMDB IDs.
+fn deterministic_catalog_id(ext_id: &str, raw_id: &str) -> u32 {
+    let mut hash: u32 = 0x811c_9dc5;
+    for b in ext_id.bytes().chain([b':']).chain(raw_id.bytes()) {
+        hash ^= b as u32;
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    0x8000_0000 | (hash & 0x7FFF_FFFF)
+}
+
+fn json_str_field(obj: &serde_json::Map<String, serde_json::Value>, keys: &[&str]) -> Option<String> {
+    for k in keys {
+        if let Some(v) = obj.get(*k) {
+            match v {
+                serde_json::Value::String(s) if !s.trim().is_empty() => return Some(s.trim().to_string()),
+                serde_json::Value::Number(n) => return Some(n.to_string()),
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+fn normalize_media_type(raw: Option<&str>, fallback: Option<&str>) -> String {
+    let candidate = raw.or(fallback).unwrap_or("movie").trim().to_lowercase();
+    match candidate.as_str() {
+        "tv" | "series" | "show" | "anime" | "tvshow" => "tv".to_string(),
+        _ => "movie".to_string(),
+    }
+}
+
+fn normalize_genres(val: &serde_json::Value) -> Option<serde_json::Value> {
+    let arr = val.as_array()?;
+    let out: Vec<serde_json::Value> = arr
+        .iter()
+        .filter_map(|g| match g {
+            serde_json::Value::Object(m) if m.get("name").and_then(|v| v.as_str()).is_some() => {
+                Some(serde_json::Value::Object(m.clone()))
+            }
+            serde_json::Value::String(s) if !s.trim().is_empty() => {
+                Some(serde_json::json!({ "id": 0, "name": s.trim() }))
+            }
+            _ => None,
+        })
+        .collect();
+    Some(serde_json::Value::Array(out))
+}
+
+fn normalize_catalog_item(
+    ext_id: &str,
+    catalog_name: &str,
+    value: serde_json::Value,
+    fallback_media_type: Option<&str>,
+) -> Option<serde_json::Value> {
+    let mut obj = match value {
+        serde_json::Value::Object(m) => m,
+        _ => return None,
+    };
+
+    let title = json_str_field(&obj, &["title", "name"])?;
+    let raw_id = json_str_field(&obj, &["catalog_item_id", "id", "imdb_id", "tmdb_id"])
+        .unwrap_or_else(|| title.clone());
+
+    let tmdb_id = obj
+        .get("tmdb_id")
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+        })
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|&n| n > 0);
+
+    let numeric_id = tmdb_id.unwrap_or_else(|| deterministic_catalog_id(ext_id, &raw_id));
+
+    let media_type = normalize_media_type(
+        obj.get("media_type")
+            .or_else(|| obj.get("type"))
+            .and_then(|v| v.as_str()),
+        fallback_media_type,
+    );
+
+    obj.insert("id".into(), serde_json::json!(numeric_id));
+    obj.insert("media_type".into(), serde_json::json!(media_type));
+    obj.insert("catalog_id".into(), serde_json::json!(ext_id));
+    obj.insert("catalog_name".into(), serde_json::json!(catalog_name));
+    obj.insert("catalog_item_id".into(), serde_json::json!(raw_id));
+    if let Some(tid) = tmdb_id {
+        obj.insert("tmdb_id".into(), serde_json::json!(tid));
+    }
+
+    // Ensure both title and name are populated for movie & tv components.
+    if !obj.contains_key("title") {
+        obj.insert("title".into(), serde_json::json!(title));
+    }
+    if !obj.contains_key("name") {
+        obj.insert("name".into(), serde_json::json!(title));
+    }
+
+    // Friendly aliases for images, overview, year, rating, and imdb_id.
+    if !obj.contains_key("poster_path") {
+        if let Some(p) = json_str_field(&obj, &["poster", "image", "cover"]) {
+            obj.insert("poster_path".into(), serde_json::json!(p));
+        }
+    }
+    if !obj.contains_key("backdrop_path") {
+        if let Some(b) = json_str_field(&obj, &["backdrop", "banner", "background"]) {
+            obj.insert("backdrop_path".into(), serde_json::json!(b));
+        }
+    }
+    if !obj.contains_key("overview") {
+        if let Some(desc) = json_str_field(&obj, &["description", "synopsis"]) {
+            obj.insert("overview".into(), serde_json::json!(desc));
+        }
+    }
+    if !obj.contains_key("vote_average") {
+        if let Some(rating) = obj.get("rating").and_then(|v| v.as_f64()) {
+            obj.insert("vote_average".into(), serde_json::json!(rating));
+        }
+    }
+    if !obj.contains_key("release_date") && !obj.contains_key("first_air_date") {
+        if let Some(year) = json_str_field(&obj, &["year"]) {
+            let date = if year.len() == 4 {
+                format!("{}-01-01", year)
+            } else {
+                year
+            };
+            let key = if media_type == "tv" {
+                "first_air_date"
+            } else {
+                "release_date"
+            };
+            obj.insert(key.into(), serde_json::json!(date));
+        }
+    }
+    if let Some(imdb) = json_str_field(&obj, &["imdb_id"]) {
+        obj.insert("imdb_id".into(), serde_json::json!(imdb));
+    } else if let Some(imdb) = obj
+        .get("external_ids")
+        .and_then(|v| v.get("imdb_id"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().to_string())
+    {
+        obj.insert("imdb_id".into(), serde_json::json!(imdb));
+    }
+
+    if let Some(genres) = obj.get("genres").and_then(normalize_genres) {
+        obj.insert("genres".into(), genres);
+    }
+
+    // Normalize nested recommendations / similar lists if present in details.
+    for key in ["recommendations", "similar"] {
+        if let Some(nested) = obj.get(key).cloned() {
+            let items = if let Some(arr) = nested.as_array() {
+                Some(arr.clone())
+            } else {
+                nested.get("results").and_then(|v| v.as_array()).cloned()
+            };
+            if let Some(arr) = items {
+                let norm: Vec<serde_json::Value> = arr
+                    .into_iter()
+                    .filter_map(|item| {
+                        normalize_catalog_item(ext_id, catalog_name, item, Some(&media_type))
+                    })
+                    .collect();
+                obj.insert(key.into(), serde_json::json!({ "results": norm }));
+            }
+        }
+    }
+
+    // Normalize seasons list in TV details so episode counts & season numbers are clean.
+    if let Some(seasons) = obj.get("seasons").and_then(|v| v.as_array()).cloned() {
+        let norm_seasons: Vec<serde_json::Value> = seasons
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, s)| {
+                let mut m = s.as_object()?.clone();
+                let snum = m
+                    .get("season_number")
+                    .or_else(|| m.get("season"))
+                    .or_else(|| m.get("number"))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or((i + 1) as u64);
+                m.insert("season_number".into(), serde_json::json!(snum));
+                if !m.contains_key("name") {
+                    m.insert("name".into(), serde_json::json!(format!("Season {}", snum)));
+                }
+                if !m.contains_key("poster_path") {
+                    if let Some(p) = json_str_field(&m, &["poster", "image"]) {
+                        m.insert("poster_path".into(), serde_json::json!(p));
+                    }
+                }
+                Some(serde_json::Value::Object(m))
+            })
+            .collect();
+        if !obj.contains_key("number_of_seasons") {
+            let count = norm_seasons
+                .iter()
+                .filter(|s| s.get("season_number").and_then(|v| v.as_u64()).unwrap_or(0) > 0)
+                .count();
+            obj.insert("number_of_seasons".into(), serde_json::json!(count));
+        }
+        obj.insert("seasons".into(), serde_json::Value::Array(norm_seasons));
+    }
+
+    Some(serde_json::Value::Object(obj))
+}
+
+fn parse_catalog_page(
+    ext_id: &str,
+    catalog_name: &str,
+    result: Dynamic,
+    fallback_media_type: Option<&str>,
+) -> Result<CatalogPage, String> {
+    let val: serde_json::Value = rhai::serde::from_dynamic(&result)
+        .map_err(|e| format!("failed to decode catalog result: {}", e))?;
+
+    let (raw_items, total_pages) = match val {
+        serde_json::Value::Array(arr) => (arr, 1),
+        serde_json::Value::Object(mut map) => {
+            let total = map
+                .get("total_pages")
+                .and_then(|v| v.as_u64())
+                .map(|n| n.clamp(1, 500) as u32)
+                .unwrap_or(1);
+            let items = map
+                .remove("results")
+                .or_else(|| map.remove("items"))
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default();
+            (items, total)
+        }
+        serde_json::Value::Null => (Vec::new(), 1),
+        other => {
+            return Err(format!(
+                "catalog function must return an array or #{{ results, total_pages }}, got {}",
+                other
+            ));
+        }
+    };
+
+    let results = raw_items
+        .into_iter()
+        .filter_map(|item| normalize_catalog_item(ext_id, catalog_name, item, fallback_media_type))
+        .collect();
+
+    Ok(CatalogPage {
+        results,
+        total_pages,
+    })
+}
+
+/// Execute a catalog extension's `get_home_rows(ctx)`. Returns an empty list if
+/// the script does not define `get_home_rows`.
+pub fn run_catalog_home_rows(
+    ext_id: &str,
+    source: &str,
+    manifest: &ExtensionManifest,
+    field_values: &HashMap<String, String>,
+) -> Result<Vec<CatalogRowDef>, String> {
+    let catalog_name = catalog_display_name(manifest);
+    let ast = compiled(source)?;
+    if !ast_has_fn(&ast, "get_home_rows") {
+        return Ok(Vec::new());
+    }
+
+    let mut ctx_map = RhaiMap::new();
+    ctx_map.insert(
+        "fields".into(),
+        Dynamic::from_map(build_fields_map(&manifest.fields, field_values)),
+    );
+
+    let mut scope = Scope::new();
+    let result: Dynamic = shared_engine()
+        .call_fn(&mut scope, &ast, "get_home_rows", (Dynamic::from_map(ctx_map),))
+        .map_err(|e| format!("[{}] get_home_rows() failed: {}", catalog_name, e))?;
+
+    let array = result.into_array().map_err(|t| {
+        format!(
+            "[{}] get_home_rows() must return an array, got {}",
+            catalog_name, t
+        )
+    })?;
+
+    let mut rows = Vec::new();
+    for item in array {
+        let raw: RawCatalogRow = match rhai::serde::from_dynamic(&item) {
+            Ok(r) => r,
+            Err(e) => {
+                log::warn!("[catalog {}] skipping invalid row def: {}", catalog_name, e);
+                continue;
+            }
+        };
+        if raw.id.trim().is_empty() || raw.title.trim().is_empty() {
+            continue;
+        }
+        rows.push(CatalogRowDef {
+            id: raw.id,
+            ext_id: ext_id.to_string(),
+            catalog_name: catalog_name.clone(),
+            title: raw.title,
+            media_type: raw.media_type,
+            accent_color: raw.accent_color,
+        });
+    }
+    Ok(rows)
+}
+
+/// Execute a catalog extension's `get_row_items(ctx)` for a specific home row.
+pub fn run_catalog_row_items(
+    ext_id: &str,
+    source: &str,
+    manifest: &ExtensionManifest,
+    field_values: &HashMap<String, String>,
+    row_id: &str,
+    page: u32,
+) -> Result<CatalogPage, String> {
+    let catalog_name = catalog_display_name(manifest);
+    let ast = compiled(source)?;
+    if !ast_has_fn(&ast, "get_row_items") {
+        return Ok(CatalogPage {
+            results: Vec::new(),
+            total_pages: 1,
+        });
+    }
+
+    let mut ctx_map = RhaiMap::new();
+    ctx_map.insert("row_id".into(), row_id.to_string().into());
+    ctx_map.insert("page".into(), Dynamic::from_int(page.max(1) as i64));
+    ctx_map.insert(
+        "fields".into(),
+        Dynamic::from_map(build_fields_map(&manifest.fields, field_values)),
+    );
+
+    let mut scope = Scope::new();
+    let result: Dynamic = shared_engine()
+        .call_fn(&mut scope, &ast, "get_row_items", (Dynamic::from_map(ctx_map),))
+        .map_err(|e| format!("[{}] get_row_items() failed: {}", catalog_name, e))?;
+
+    parse_catalog_page(ext_id, &catalog_name, result, None)
+        .map_err(|e| format!("[{}] {}", catalog_name, e))
+}
+
+/// Execute a catalog extension's `search(ctx)`. Returns an empty page if the
+/// script does not define `search`.
+pub fn run_catalog_search(
+    ext_id: &str,
+    source: &str,
+    manifest: &ExtensionManifest,
+    field_values: &HashMap<String, String>,
+    query: &str,
+    page: u32,
+) -> Result<CatalogPage, String> {
+    let catalog_name = catalog_display_name(manifest);
+    let ast = compiled(source)?;
+    if !ast_has_fn(&ast, "search") {
+        return Ok(CatalogPage {
+            results: Vec::new(),
+            total_pages: 1,
+        });
+    }
+
+    let mut ctx_map = RhaiMap::new();
+    ctx_map.insert("query".into(), query.to_string().into());
+    ctx_map.insert("page".into(), Dynamic::from_int(page.max(1) as i64));
+    ctx_map.insert(
+        "fields".into(),
+        Dynamic::from_map(build_fields_map(&manifest.fields, field_values)),
+    );
+
+    let mut scope = Scope::new();
+    let result: Dynamic = shared_engine()
+        .call_fn(&mut scope, &ast, "search", (Dynamic::from_map(ctx_map),))
+        .map_err(|e| format!("[{}] search() failed: {}", catalog_name, e))?;
+
+    parse_catalog_page(ext_id, &catalog_name, result, None)
+        .map_err(|e| format!("[{}] {}", catalog_name, e))
+}
+
+/// Execute a catalog extension's `get_details(ctx)` if defined.
+pub fn run_catalog_details(
+    ext_id: &str,
+    source: &str,
+    manifest: &ExtensionManifest,
+    field_values: &HashMap<String, String>,
+    item_id: &str,
+    media_type: &str,
+) -> Result<Option<serde_json::Value>, String> {
+    let catalog_name = catalog_display_name(manifest);
+    let ast = compiled(source)?;
+    if !ast_has_fn(&ast, "get_details") {
+        return Ok(None);
+    }
+
+    let mut ctx_map = RhaiMap::new();
+    ctx_map.insert("id".into(), item_id.to_string().into());
+    ctx_map.insert("media_type".into(), media_type.to_string().into());
+    ctx_map.insert(
+        "fields".into(),
+        Dynamic::from_map(build_fields_map(&manifest.fields, field_values)),
+    );
+
+    let mut scope = Scope::new();
+    let result: Dynamic = shared_engine()
+        .call_fn(&mut scope, &ast, "get_details", (Dynamic::from_map(ctx_map),))
+        .map_err(|e| format!("[{}] get_details() failed: {}", catalog_name, e))?;
+
+    if result.is_unit() {
+        return Ok(None);
+    }
+
+    let val: serde_json::Value = rhai::serde::from_dynamic(&result)
+        .map_err(|e| format!("[{}] get_details() decode error: {}", catalog_name, e))?;
+    if val.is_null() {
+        return Ok(None);
+    }
+
+    Ok(normalize_catalog_item(
+        ext_id,
+        &catalog_name,
+        val,
+        Some(media_type),
+    ))
+}
+
+/// Execute a catalog extension's `get_season(ctx)` if defined.
+pub fn run_catalog_season(
+    _ext_id: &str,
+    source: &str,
+    manifest: &ExtensionManifest,
+    field_values: &HashMap<String, String>,
+    item_id: &str,
+    season: u32,
+) -> Result<Option<serde_json::Value>, String> {
+    let catalog_name = catalog_display_name(manifest);
+    let ast = compiled(source)?;
+    if !ast_has_fn(&ast, "get_season") {
+        return Ok(None);
+    }
+
+    let mut ctx_map = RhaiMap::new();
+    ctx_map.insert("id".into(), item_id.to_string().into());
+    ctx_map.insert("season".into(), Dynamic::from_int(season as i64));
+    ctx_map.insert(
+        "fields".into(),
+        Dynamic::from_map(build_fields_map(&manifest.fields, field_values)),
+    );
+
+    let mut scope = Scope::new();
+    let result: Dynamic = shared_engine()
+        .call_fn(&mut scope, &ast, "get_season", (Dynamic::from_map(ctx_map),))
+        .map_err(|e| format!("[{}] get_season() failed: {}", catalog_name, e))?;
+
+    if result.is_unit() {
+        return Ok(None);
+    }
+
+    let val: serde_json::Value = rhai::serde::from_dynamic(&result)
+        .map_err(|e| format!("[{}] get_season() decode error: {}", catalog_name, e))?;
+    if val.is_null() {
+        return Ok(None);
+    }
+
+    let (season_number, raw_episodes) = match val {
+        serde_json::Value::Array(arr) => (season, arr),
+        serde_json::Value::Object(mut m) => {
+            let snum = m
+                .get("season_number")
+                .or_else(|| m.get("season"))
+                .and_then(|v| v.as_u64())
+                .map(|n| n as u32)
+                .unwrap_or(season);
+            let eps = m
+                .remove("episodes")
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default();
+            (snum, eps)
+        }
+        _ => return Ok(None),
+    };
+
+    let episodes: Vec<serde_json::Value> = raw_episodes
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, ep)| {
+            let mut m = ep.as_object()?.clone();
+            let ep_num = m
+                .get("episode_number")
+                .or_else(|| m.get("episode"))
+                .or_else(|| m.get("number"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or((i + 1) as u64);
+            m.insert("episode_number".into(), serde_json::json!(ep_num));
+            m.insert("season_number".into(), serde_json::json!(season_number));
+            if !m.contains_key("name") {
+                let name = json_str_field(&m, &["title"])
+                    .unwrap_or_else(|| format!("Episode {}", ep_num));
+                m.insert("name".into(), serde_json::json!(name));
+            }
+            if !m.contains_key("overview") {
+                if let Some(desc) = json_str_field(&m, &["description", "synopsis"]) {
+                    m.insert("overview".into(), serde_json::json!(desc));
+                }
+            }
+            if !m.contains_key("still_path") {
+                if let Some(img) = json_str_field(&m, &["thumbnail", "image", "still"]) {
+                    m.insert("still_path".into(), serde_json::json!(img));
+                }
+            }
+            if !m.contains_key("vote_average") {
+                if let Some(r) = m.get("rating").and_then(|v| v.as_f64()) {
+                    m.insert("vote_average".into(), serde_json::json!(r));
+                }
+            }
+            Some(serde_json::Value::Object(m))
+        })
+        .collect();
+
+    Ok(Some(serde_json::json!({
+        "season_number": season_number,
+        "episodes": episodes,
+    })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1014,5 +1581,92 @@ mod tests {
         assert_eq!(r.release.subtitles, Some(Subtitles::English));
         assert_eq!(r.size, "1.00 MB");
         assert_eq!(r.providers, vec!["Test"]);
+    }
+
+    #[test]
+    fn catalog_extension_rows_search_details_and_season() {
+        let script = r##"
+            fn manifest() {
+                #{
+                    name: "Test Catalog",
+                    version: "1.0.0",
+                    type: "catalog",
+                    catalog_name: "Test Catalog",
+                    fields: []
+                }
+            }
+            fn get_home_rows(ctx) {
+                [#{ id: "featured", title: "Featured", media_type: "tv", accent_color: "#ff00aa" }]
+            }
+            fn get_row_items(ctx) {
+                #{
+                    total_pages: 2,
+                    results: [
+                        #{
+                            id: "tt0903747",
+                            title: "Breaking Bad",
+                            media_type: "series",
+                            poster: "https://example.com/bb.jpg",
+                            year: 2008,
+                            rating: 9.5,
+                            imdb_id: "tt0903747",
+                        }
+                    ]
+                }
+            }
+            fn search(ctx) {
+                [#{ id: "m1", title: ctx.query, media_type: "movie", tmdb_id: 550 }]
+            }
+            fn get_details(ctx) {
+                #{
+                    id: ctx.id,
+                    title: "Breaking Bad",
+                    media_type: "tv",
+                    description: "Chemistry teacher",
+                    genres: ["Drama", "Crime"],
+                    seasons: [#{ season: 1, episode_count: 7 }]
+                }
+            }
+            fn get_season(ctx) {
+                [#{ episode: 1, title: "Pilot", thumbnail: "https://example.com/ep1.jpg" }]
+            }
+        "##;
+
+        let manifest = parse_manifest(script).unwrap();
+        assert_eq!(manifest.ext_type, "catalog");
+
+        let rows = run_catalog_home_rows("test-catalog", script, &manifest, &HashMap::new()).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "featured");
+
+        let page = run_catalog_row_items("test-catalog", script, &manifest, &HashMap::new(), "featured", 1).unwrap();
+        assert_eq!(page.total_pages, 2);
+        assert_eq!(page.results.len(), 1);
+        let item = &page.results[0];
+        assert_eq!(item["media_type"], "tv");
+        assert_eq!(item["catalog_id"], "test-catalog");
+        assert_eq!(item["catalog_item_id"], "tt0903747");
+        assert_eq!(item["poster_path"], "https://example.com/bb.jpg");
+        assert_eq!(item["first_air_date"], "2008-01-01");
+        assert!(item["id"].as_u64().unwrap() >= 0x8000_0000);
+
+        let search_page = run_catalog_search("test-catalog", script, &manifest, &HashMap::new(), "Fight Club", 1).unwrap();
+        assert_eq!(search_page.results[0]["id"], 550);
+        assert_eq!(search_page.results[0]["tmdb_id"], 550);
+
+        let details = run_catalog_details("test-catalog", script, &manifest, &HashMap::new(), "tt0903747", "tv")
+            .unwrap()
+            .unwrap();
+        assert_eq!(details["overview"], "Chemistry teacher");
+        assert_eq!(details["genres"][0]["name"], "Drama");
+        assert_eq!(details["seasons"][0]["season_number"], 1);
+        assert_eq!(details["number_of_seasons"], 1);
+
+        let season = run_catalog_season("test-catalog", script, &manifest, &HashMap::new(), "tt0903747", 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(season["season_number"], 1);
+        assert_eq!(season["episodes"][0]["name"], "Pilot");
+        assert_eq!(season["episodes"][0]["still_path"], "https://example.com/ep1.jpg");
     }
 }

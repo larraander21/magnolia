@@ -59,3 +59,53 @@ main {
     padding: 0 calc(12px + var(--safe-right)) calc(32px + var(--safe-bottom)) calc(12px + var(--safe-left));
   }
 }
+
+.catalog-empty-state {
+  margin: 48px auto;
+  max-width: 440px;
+  padding: 36px 28px;
+  text-align: center;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.catalog-empty-state > i {
+  font-size: 36px;
+  color: rgba(255, 255, 255, 0.45);
+  display: block;
+  margin-bottom: 12px;
+}
+
+.catalog-empty-state h3 {
+  margin: 0 0 8px;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.catalog-empty-state p {
+  margin: 0 0 20px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.catalog-empty-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 18px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.catalog-empty-btn:hover {
+  background: rgba(255, 255, 255, 0.18);
+}

@@ -1,4 +1,5 @@
 import { tmdbGet, getImageUrl, getCorsImageUrl } from './tmdb.js';
+import { isTmdbEnabled } from './catalog.js';
 import { loadImage } from './utils/colorUtils.js';
 
 // one lookup per title for the whole session, shared by every tile showing it
@@ -37,12 +38,15 @@ async function isDarkLogo(path) {
 
 // resolves to { url, invert } or null when tmdb has no english logo for the title
 export function getTitleLogo(item) {
+  if (!isTmdbEnabled()) return Promise.resolve(null);
+  const tmdbId = item.catalog_id && item.catalog_id !== 'tmdb' ? item.tmdb_id : item.id;
+  if (!tmdbId) return Promise.resolve(null);
   const mediaType = item.media_type === 'movie' ? 'movie' : 'tv';
-  const key = `${item.id}-${mediaType}`;
+  const key = `${tmdbId}-${mediaType}`;
   if (!cache.has(key)) {
     cache.set(key, (async () => {
       try {
-        const images = await tmdbGet(`${mediaType}/${item.id}/images`, { include_image_language: 'en,null' });
+        const images = await tmdbGet(`${mediaType}/${tmdbId}/images`, { include_image_language: 'en,null' });
         const logo = pickLogo(images?.logos);
         if (!logo) return null;
         return { url: getImageUrl(logo.file_path, 'w500'), invert: await isDarkLogo(logo.file_path) };

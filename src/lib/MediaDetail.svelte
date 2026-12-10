@@ -3,14 +3,15 @@
   import { fade, scale } from "svelte/transition";
   import { cubicOut } from "svelte/easing";
   import {
-    getMovieDetails,
-    getTVDetails,
-    getSeasonDetails,
     getImageUrl,
     getCorsImageUrl,
-    getTVExternalIds,
-    getMovieExternalIds,
   } from "./tmdb.js";
+  import {
+    getMediaDetails,
+    getMediaSeasonDetails,
+    getMediaExternalIds,
+    isTmdbEnabled,
+  } from "./catalog.js";
   import { myListStore } from "./stores/listStore.js";
   import { watchProgressStore } from "./stores/watchProgressStore.js";
 import { invoke } from "@tauri-apps/api/core";
@@ -129,7 +130,7 @@ import { invoke } from "@tauri-apps/api/core";
   async function checkIsAnime(forDetails) {
     try {
       const result = await invoke('check_is_anime', {
-        tmdbId: forDetails.id,
+        tmdbId: forDetails.tmdb_id || forDetails.id,
         mediaType: media.media_type,
         genreIds: (forDetails.genres || []).map(genre => genre.id),
         originalLanguage: forDetails.original_language || null,
@@ -261,9 +262,7 @@ import { invoke } from "@tauri-apps/api/core";
     keywords = [];
     try {
       // credits, keywords and recommendations ride along on the details request
-      const loaded = media.media_type === "movie"
-        ? await getMovieDetails(media.id)
-        : await getTVDetails(media.id);
+      const loaded = await getMediaDetails(media);
       if (token !== detailsToken) return;
 
       credits = normalizeCredits(loaded);
@@ -334,6 +333,7 @@ import { invoke } from "@tauri-apps/api/core";
   }
 
   function openPerson(person) {
+    if (!isTmdbEnabled() || !person?.id) return;
     window.dispatchEvent(
       new CustomEvent("viewAll", {
         detail: { title: person.name, type: "all", category: "person", filterId: person.id },
@@ -342,7 +342,7 @@ import { invoke } from "@tauri-apps/api/core";
   }
 
   function openTagView(tag, tagType) {
-    if (!tag?.id) return;
+    if (!isTmdbEnabled() || !tag?.id) return;
 
     window.dispatchEvent(
       new CustomEvent("viewAll", {
@@ -360,7 +360,7 @@ import { invoke } from "@tauri-apps/api/core";
 
   async function loadSeasonDetails() {
     try {
-      seasonDetails = await getSeasonDetails(details.id, selectedSeason);
+      seasonDetails = await getMediaSeasonDetails(details, selectedSeason);
     } catch (err) {
       console.error("Error loading season:", err);
     }
@@ -373,7 +373,7 @@ import { invoke } from "@tauri-apps/api/core";
       const seasonPromises = details.seasons
         .filter((s) => s.season_number > 0)
         .map(async (season) => {
-          const data = await getSeasonDetails(details.id, season.season_number);
+          const data = await getMediaSeasonDetails(details, season.season_number);
           return { seasonNumber: season.season_number, data };
         });
 
@@ -396,10 +396,14 @@ import { invoke } from "@tauri-apps/api/core";
 
   async function loadAnimeNumbering(forDetails, seasonsData) {
     animeNumberingFor = forDetails.id;
+    const tmdbId = forDetails.catalog_id && forDetails.catalog_id !== "tmdb"
+      ? forDetails.tmdb_id
+      : forDetails.id;
+    if (!tmdbId) return;
     const episodes = Object.entries(seasonsData).flatMap(([season, data]) =>
       (data?.episodes || []).map(e => ({ season: Number(season), episode: e.episode_number, airDate: e.air_date || null })));
     try {
-      const numbering = await invoke("get_anime_numbering", { tmdbId: forDetails.id, episodes });
+      const numbering = await invoke("get_anime_numbering", { tmdbId, episodes });
       if (details !== forDetails || !numbering) return;
       const groups = {};
       for (const group of numbering.groups) {
@@ -853,9 +857,10 @@ import { invoke } from "@tauri-apps/api/core";
     // the id doesn't change between searches for the same title
     if (currentImdbId && currentImdbFor === details.id) return currentImdbId;
     try {
-      const externalIds = isMovie
-        ? await getMovieExternalIds(details.id)
-        : await getTVExternalIds(details.id);
+      const externalIds = await getMediaExternalIds({
+        ...details,
+        media_type: isMovie ? "movie" : "tv",
+      });
       if (externalIds?.imdb_id) {
         currentImdbId = externalIds.imdb_id;
         currentImdbFor = details.id;
@@ -872,7 +877,7 @@ import { invoke } from "@tauri-apps/api/core";
   // replaces this one, which then resolves to null
   async function runSearch({ seasonNum, episodeNum, imdbId, query, trackers }) {
     const search = startTorrentSearch({
-      tmdbId: details.id,
+      tmdbId: details.tmdb_id || details.id,
       mediaType: media.media_type,
       title: details.title || details.name,
       query,
@@ -938,12 +943,20 @@ import { invoke } from "@tauri-apps/api/core";
     if (!media || !media.id) return;
     
     const mediaType = media.media_type === 'movie' ? 'movie' : 'tv';
-    const tmdbUrl = `https://www.themoviedb.org/${mediaType}/${media.id}`;
+    const isCustom = Boolean(details?.catalog_id && details.catalog_id !== 'tmdb');
+    const tmdbId = isCustom ? details?.tmdb_id : media.id;
+    const imdbId = details?.imdb_id || details?.external_ids?.imdb_id || currentImdbId;
+    const targetUrl = tmdbId
+      ? `https://www.themoviedb.org/${mediaType}/${tmdbId}`
+      : imdbId
+        ? `https://www.imdb.com/title/${imdbId}`
+        : null;
+    if (!targetUrl) return;
     
     try {
-      await invoke('open_external_url', { url: tmdbUrl });
+      await invoke('open_external_url', { url: targetUrl });
     } catch (error) {
-      console.error('Failed to open TMDB page:', error);
+      console.error('Failed to open external page:', error);
     }
   }
 

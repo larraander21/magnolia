@@ -6,6 +6,7 @@
   import { watchHistoryStore } from './stores/watchHistoryStore.js';
   import { mobileModalLayer } from './utils/platform.js';
   import { myListStore } from './stores/listStore.js';
+  import { isTmdbEnabled } from './catalog.js';
   
   const dispatch = createEventDispatcher();
   
@@ -17,7 +18,7 @@
 
   $: historyMap = new Map($watchHistoryStore.map(i => [i.id.toString(), i]));
   $: listMap = new Map($myListStore.map(i => [i.id.toString(), i]));
-  
+
   let metadataCache = new Map();
   let bearerToken = null;
 
@@ -40,6 +41,9 @@
   }
 
   async function fetchMetadataFromTMDB(id, forcedMediaType = null) {
+    if (!isTmdbEnabled() || Number(id) >= 0x80000000) {
+      return null;
+    }
     const cacheKey = forcedMediaType ? `${id}-${forcedMediaType}` : id;
     
     if (metadataCache.has(cacheKey)) {

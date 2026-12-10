@@ -8,7 +8,8 @@
   import { formatTime } from "./utils/timeUtils.js";
   import StreamStats from "./StreamStats.svelte";
   import { watchProgressStore } from "./stores/watchProgressStore.js";
-import { getSeasonDetails, getTVDetails, getImageUrl, getMovieExternalIds, getTVExternalIds } from "./tmdb.js";
+  import { getImageUrl } from "./tmdb.js";
+  import { getMediaDetails, getMediaSeasonDetails, getMediaExternalIds } from "./catalog.js";
   import { randomSubtitlePreviewBackground } from "./subtitlePreviewBackgrounds.js";
   import { isWindows, isMacOS, isLinux, isIOS, isAndroid, isAndroidTV, isMobile, normalizeDialogPath } from "./utils/platform.js";
   import { parseSubtitleCues, findActiveCueText } from "./utils/subtitleParser.js";
@@ -580,8 +581,7 @@ let currentSkipSection = null;
   // Fetch full TV metadata (including seasons) if playing from a source that
   // only provides a basic TMDB item (e.g. home page carousel)
   $: if (mediaType === 'tv' && mediaId && !metadata?.seasons) {
-    const _id = String(mediaId);
-    getTVDetails(_id).then(details => {
+    getMediaDetails({ ...(metadata || {}), id: mediaId, media_type: 'tv' }).then(details => {
       if (details?.seasons) metadata = { ...metadata, ...details };
     }).catch(() => {});
   }
@@ -666,7 +666,7 @@ let currentSkipSection = null;
   async function fetchEpisodeName() {
     if (!mediaId || seasonNum == null || episodeNum == null) return;
     try {
-      const seasonData = await getSeasonDetails(mediaId, seasonNum);
+      const seasonData = await getMediaSeasonDetails({ ...(metadata || {}), id: mediaId, media_type: 'tv' }, seasonNum);
       const ep = seasonData?.episodes?.find(e => e.episode_number === episodeNum);
       episodeName = ep?.name || null;
     } catch (e) {
@@ -682,7 +682,7 @@ let currentSkipSection = null;
     if (imdbIdCache.key === key) return imdbIdCache.id;
     let id = null;
     try {
-      const ids = mediaType === "tv" ? await getTVExternalIds(mediaId) : await getMovieExternalIds(mediaId);
+      const ids = await getMediaExternalIds({ ...(metadata || {}), id: mediaId, media_type: mediaType });
       id = ids?.imdb_id || null;
     } catch (e) {
       console.warn("failed to get imdb id for subtitles:", e);
@@ -1442,7 +1442,7 @@ let currentSkipSection = null;
   async function historyMedia() {
     if (mediaType !== 'tv' || metadata?.seasons) return metadata;
     try {
-      const series = await getTVDetails(mediaId);
+      const series = await getMediaDetails({ ...(metadata || {}), id: mediaId, media_type: 'tv' });
       return { ...metadata, seasons: series.seasons, number_of_seasons: series.number_of_seasons };
     } catch (e) {
       console.warn('failed to fetch series info for watch history:', e);
@@ -3438,7 +3438,7 @@ let currentSkipSection = null;
     if (episodesData[sNum]) return;
     loadingEpisodesPanel = true;
     try {
-      const data = await getSeasonDetails(mediaId, sNum);
+      const data = await getMediaSeasonDetails({ ...(metadata || {}), id: mediaId, media_type: 'tv' }, sNum);
       episodesData = { ...episodesData, [sNum]: data };
     } catch (e) {
       console.error('[episode panel] failed to load season:', e);
