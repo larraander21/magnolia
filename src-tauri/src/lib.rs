@@ -263,7 +263,10 @@ async fn mpv_run_command(
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         let guard = mpv.lock().map_err(|e| e.to_string())?;
         let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-        guard.command(&refs);
+        let rc = guard.command(&refs);
+        if rc < 0 && args.first().map(|s| s.as_str()) == Some("sub-add") {
+            return Err(format!("mpv sub-add failed (code {})", rc));
+        }
         Ok(())
     })
     .await

@@ -145,21 +145,35 @@ pub async fn toggle_my_list_item(core: CoreState<'_>, item: Value) -> Result<Vec
 pub async fn save_track_preference(
     core: CoreState<'_>,
     magnet_link: String,
-    audio_track_id: Option<i64>,
-    audio_language: Option<String>,
-    subtitle_track_id: Option<i64>,
-    subtitle_language: Option<String>,
-    subtitle_offset: Option<f64>,
-) -> Result<(), String> {
-    core.track_preferences
-        .save_preference(magnet_link, audio_track_id, audio_language, subtitle_track_id, subtitle_language, subtitle_offset)
-        .await;
-    Ok(())
+    file_index: Option<usize>,
+    season: Option<u32>,
+    episode: Option<u32>,
+    mut preference: TrackPreference,
+) -> Result<TrackPreference, String> {
+    if let Some(path) = preference.subtitle_path.as_deref() {
+        let normalized = super::normalize_local_path(path);
+        if !normalized.is_empty() {
+            preference.subtitle_path = Some(normalized);
+        }
+    }
+    Ok(core
+        .track_preferences
+        .save_preference(magnet_link, file_index, season, episode, preference)
+        .await)
 }
 
 #[tauri::command]
-pub async fn get_track_preference(core: CoreState<'_>, magnet_link: String) -> Result<Option<TrackPreference>, String> {
-    Ok(core.track_preferences.get_preference(&magnet_link).await)
+pub async fn get_track_preference(
+    core: CoreState<'_>,
+    magnet_link: String,
+    file_index: Option<usize>,
+    season: Option<u32>,
+    episode: Option<u32>,
+) -> Result<Option<TrackPreference>, String> {
+    Ok(core
+        .track_preferences
+        .get_preference(&magnet_link, file_index, season, episode)
+        .await)
 }
 
 #[tauri::command]
