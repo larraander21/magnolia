@@ -4,7 +4,7 @@
   import { LogicalSize, LogicalPosition } from "@tauri-apps/api/dpi";
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
-  import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
+  import { open as openFileDialog, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
   import { formatTime } from "./utils/timeUtils.js";
   import StreamStats from "./StreamStats.svelte";
   import { watchProgressStore } from "./stores/watchProgressStore.js";
@@ -2047,6 +2047,69 @@ let currentSkipSection = null;
     await invoke("mpv_run_command", { args: ["sub-add", path, "select"] });
   }
 
+  let downloadingSubUrl = null;
+  let downloadedSubUrls = new Set();
+
+  function buildSubtitleFilename(track, sourcePath) {
+    const extMatch = String(sourcePath || "").match(/\.([a-z0-9]{2,5})$/i);
+    const ext = (extMatch ? extMatch[1] : "srt").toLowerCase();
+    const baseTitle = (title || "subtitle")
+      .replace(/[\\/:*?"<>|]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const epTag =
+      mediaType === "tv" && seasonNum != null && episodeNum != null
+        ? ` S${String(seasonNum).padStart(2, "0")}E${String(episodeNum).padStart(2, "0")}`
+        : "";
+    const langTag = (track.lang || track.language || "").trim();
+    const langPart = langTag ? ` [${langTag.toUpperCase()}]` : "";
+    return `${baseTitle}${epTag}${langPart}.${ext}`;
+  }
+
+  async function downloadExternalSubtitle(track) {
+    if (!track?.url || downloadingSubUrl) return;
+    downloadingSubUrl = track.url;
+    try {
+      let cachedPath = subtitleFiles.get(track.url);
+      if (!cachedPath) {
+        cachedPath = await invoke("download_subtitle", { url: track.url });
+        subtitleFiles.set(track.url, cachedPath);
+      }
+
+      const suggestedName = buildSubtitleFilename(track, cachedPath);
+      const extMatch = suggestedName.match(/\.([a-z0-9]{2,5})$/i);
+      const ext = (extMatch ? extMatch[1] : "srt").toLowerCase();
+
+      let destinationPath = null;
+      if (!isMobile) {
+        const picked = await saveFileDialog({
+          defaultPath: suggestedName,
+          filters: [{ name: "Subtitles", extensions: [ext, "srt", "ass", "vtt", "sub"] }],
+        });
+        if (!picked) return;
+        destinationPath = normalizeDialogPath(picked) || picked;
+      }
+
+      await invoke("save_subtitle_file", {
+        sourcePath: cachedPath,
+        destinationPath,
+        suggestedName,
+      });
+
+      downloadedSubUrls = new Set([...downloadedSubUrls, track.url]);
+      showShortcutIndicator("play", isIOS ? "Export Subtitle" : "Subtitle Saved", "ri-download-2-line");
+      setTimeout(() => {
+        const next = new Set(downloadedSubUrls);
+        next.delete(track.url);
+        downloadedSubUrls = next;
+      }, 2500);
+    } catch (error) {
+      console.error("Failed to download subtitle:", error);
+    } finally {
+      downloadingSubUrl = null;
+    }
+  }
+
   async function selectSubtitle(track, trackIndex) {
     selectedSubtitleTrack = trackIndex;
     loadingSubtitle = true;
@@ -3958,33 +4021,51 @@ let currentSkipSection = null;
               {@const embeddedCount = videoMetadata?.subtitle_tracks?.length || 0}
               {#each externalSubtitles as track, i}
                 {@const trackIndex = embeddedCount + (localSubtitlePath ? 1 : 0) + i}
-                <button
-                  class="player-track-option menu-item"
-                  class:active={selectedSubtitleTrack === trackIndex}
-                  on:click={() => selectSubtitle(track, trackIndex)}
-                  disabled={loadingSubtitle && selectedSubtitleTrack !== trackIndex}
-                >
-                  <span class="player-track-info">
-                    {#if track.lang || track.language}
-                      {@const countryCode = getCountryCode(track.lang || track.language)}
-                      {#if countryCode}
-                        <img 
-                          src="https://flagsapi.com/{countryCode}/flat/64.png" 
-                          alt={track.language}
-                          class="track-flag"
-                        />
+                <div class="player-track-row">
+                  <button
+                    class="player-track-option menu-item"
+                    class:active={selectedSubtitleTrack === trackIndex}
+                    on:click={() => selectSubtitle(track, trackIndex)}
+                    disabled={loadingSubtitle && selectedSubtitleTrack !== trackIndex}
+                  >
+                    <span class="player-track-info">
+                      {#if track.lang || track.language}
+                        {@const countryCode = getCountryCode(track.lang || track.language)}
+                        {#if countryCode}
+                          <img 
+                            src="https://flagsapi.com/{countryCode}/flat/64.png" 
+                            alt={track.language}
+                            class="track-flag"
+                          />
+                        {/if}
+                        <span class="player-track-lang">{(track.lang || track.language).toUpperCase()}</span>
+                      {:else}
+                        <span class="player-track-lang">External {i + 1}</span>
                       {/if}
-                      <span class="player-track-lang">{(track.lang || track.language).toUpperCase()}</span>
+                    </span>
+                    {#if track.source}
+                      <span class="player-track-badge subdl-badge">{track.source.toUpperCase().slice(0, 10)}</span>
                     {:else}
-                      <span class="player-track-lang">External {i + 1}</span>
+                      <span class="player-track-badge">SRT</span>
                     {/if}
-                  </span>
-                  {#if track.source}
-                    <span class="player-track-badge subdl-badge">{track.source.toUpperCase().slice(0, 10)}</span>
-                  {:else}
-                    <span class="player-track-badge">SRT</span>
-                  {/if}
-                </button>
+                  </button>
+                  <button
+                    class="sub-download-btn"
+                    class:downloaded={downloadedSubUrls.has(track.url)}
+                    title="Download subtitle"
+                    aria-label="Download subtitle"
+                    on:click|stopPropagation={() => downloadExternalSubtitle(track)}
+                    disabled={downloadingSubUrl !== null}
+                  >
+                    {#if downloadingSubUrl === track.url}
+                      <span class="loading-spinner-small"></span>
+                    {:else if downloadedSubUrls.has(track.url)}
+                      <i class="ri-check-line"></i>
+                    {:else}
+                      <i class="ri-download-2-line"></i>
+                    {/if}
+                  </button>
+                </div>
               {/each}
             {/if}
           </div>
