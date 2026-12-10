@@ -189,6 +189,8 @@
   let chapters = [];
   let externalSubtitles = [];
   let localSubtitlePath = null;
+  let localSubtitleChecked = false;
+  let loadedFileSubtitles = [];
   // source url -> file loaded into mpv, so a loaded sub shows as its menu entry instead of a new track
   let subtitleFiles = new Map();
   let addedSubTracks = [];
@@ -196,6 +198,18 @@
   let loadingSubtitle = false;
   let loadingAudio = false;
   let lastSubtitleFetchKey = null;
+  let playerFileLoaded = false;
+  let userPickedAudio = false;
+  let userPickedSubtitle = false;
+  let loadedTrackPrefs = null;
+  let loadedTrackPrefsKey = null;
+  let audioPrefApplied = false;
+  let subtitlePrefApplied = false;
+  let offsetPrefApplied = false;
+  let restoringTrackPrefs = false;
+  let pendingTrackPrefsRestore = false;
+  let triedManualExtForRestore = false;
+  let activeSubtitleSelection = null;
   
   let playingInExternal = false;
   let showSkipPrompts = true;
@@ -351,28 +365,116 @@
     return null;
   }
 
-  // menu order is embedded tracks, then the local pack, then online subs
-  function externalTrackIndex(i) {
+  function displaySubtitleFileName(path) {
+    let raw = String(path || "");
+    try { raw = decodeURIComponent(raw); } catch {}
+    raw = raw.split("?")[0];
+    const name = raw.split(/[\\/]/).pop() || "Subtitle file";
+    return name;
+  }
+
+  function subtitleFileBadge(path) {
+    const clean = displaySubtitleFileName(path);
+    const m = clean.match(/\.([a-z0-9]{2,5})$/i);
+    return m ? m[1].toUpperCase() : "FILE";
+  }
+
+  // menu order is embedded tracks, then the local pack, then loaded files, then online subs
+  function fileTrackIndex(i) {
     return (videoMetadata?.subtitle_tracks?.length || 0) + (localSubtitlePath ? 1 : 0) + i;
+  }
+
+  function externalTrackIndex(i) {
+    return (videoMetadata?.subtitle_tracks?.length || 0) + (localSubtitlePath ? 1 : 0) + loadedFileSubtitles.length + i;
   }
 
   function menuIndexForSource(url) {
     if (url === localSubtitlePath) return videoMetadata?.subtitle_tracks?.length || 0;
+    const fileIdx = loadedFileSubtitles.findIndex(s => s.url === url);
+    if (fileIdx >= 0) return fileTrackIndex(fileIdx);
     const i = externalSubtitles.findIndex(s => s.url === url);
     return i >= 0 ? externalTrackIndex(i) : -1;
   }
 
-  async function applySubtitleLangPreference(lang) {
-    if (loadingSubtitle) return;
-    const match = externalSubtitles.find(s =>
-      s.lang === lang ||
-      s.language === lang ||
-      (s.language || '').toLowerCase() === (lang || '').toLowerCase()
+  function getTrackPrefKey() {
+    return magnetLink || (mediaId && mediaType ? `media:${mediaType}:${mediaId}` : null);
+  }
+
+  function getTrackPrefParams() {
+    const prefKey = getTrackPrefKey();
+    if (!prefKey) return null;
+    return {
+      magnetLink: prefKey,
+      fileIndex: fileIndex != null ? Number(fileIndex) : null,
+      season: mediaType === "tv" && seasonNum != null ? Number(seasonNum) : null,
+      episode: mediaType === "tv" && episodeNum != null ? Number(episodeNum) : null,
+    };
+  }
+
+  function resetTrackPrefsForNewLoad({ keepUserChoice = false } = {}) {
+    playerFileLoaded = false;
+    audioPrefApplied = false;
+    subtitlePrefApplied = false;
+    offsetPrefApplied = false;
+    triedManualExtForRestore = false;
+    if (!keepUserChoice) {
+      userPickedAudio = false;
+      userPickedSubtitle = false;
+      activeSubtitleSelection = null;
+    }
+  }
+
+  function matchesSubLang(sub, targetLower) {
+    if (!targetLower) return false;
+    return (
+      (sub.lang || "").toLowerCase() === targetLower ||
+      (sub.language || "").toLowerCase() === targetLower
     );
-    if (!match) return;
-    const idx = externalTrackIndex(externalSubtitles.indexOf(match));
-    if (selectedSubtitleTrack === idx) return;
-    await selectSubtitle(match, idx);
+  }
+
+  function findBestExternalSubtitleMatch(list, prefs) {
+    if (!Array.isArray(list) || list.length === 0 || !prefs) return null;
+    const targetLang = (prefs.subtitle_language || "").toLowerCase();
+    const targetSource = (prefs.subtitle_source || "").toLowerCase();
+    const targetName = (prefs.subtitle_name || "").toLowerCase();
+    const targetRel = (prefs.subtitle_release_name || "").toLowerCase();
+
+    if (targetSource && targetRel && targetLang) {
+      const m = list.find(
+        s =>
+          (s.source || "").toLowerCase() === targetSource &&
+          (s.release_name || "").toLowerCase() === targetRel &&
+          matchesSubLang(s, targetLang)
+      );
+      if (m) return m;
+    }
+    if (targetSource && targetName && targetLang) {
+      const m = list.find(
+        s =>
+          (s.source || "").toLowerCase() === targetSource &&
+          (s.name || s.display || "").toLowerCase() === targetName &&
+          matchesSubLang(s, targetLang)
+      );
+      if (m) return m;
+    }
+    if (targetSource && targetLang) {
+      const m = list.find(
+        s => (s.source || "").toLowerCase() === targetSource && matchesSubLang(s, targetLang)
+      );
+      if (m) return m;
+    }
+    if (targetName) {
+      const m = list.find(
+        s =>
+          (s.name || s.display || "").toLowerCase() === targetName &&
+          (!targetLang || matchesSubLang(s, targetLang))
+      );
+      if (m) return m;
+    }
+    if (targetLang) {
+      return list.find(s => matchesSubLang(s, targetLang)) || null;
+    }
+    return null;
   }
 
   async function restoreAudioTrack(prefs) {
@@ -390,70 +492,392 @@
     await invoke("mpv_run_command", { args: ["set", "aid", String(id)] }).catch(() => {});
   }
 
-  async function loadTrackPreferences() {
-    if (!magnetLink) return;
+  async function restoreTrackPreferences() {
+    if (!playerFileLoaded) return;
+    if (restoringTrackPrefs) {
+      pendingTrackPrefsRestore = true;
+      return;
+    }
+    restoringTrackPrefs = true;
     try {
-      const prefs = await invoke('get_track_preference', { magnetLink });
+      let settings = null;
+      try {
+        settings = await invoke('get_settings');
+      } catch (e) { /* ignore */ }
+      const rememberPrefs = settings?.remember_preferences !== false;
 
-      // Determine language to restore: prefer per-torrent, fall back to last-used or global setting
-      let langToRestore = prefs?.subtitle_language || null;
-      if (!langToRestore && !prefs?.subtitle_track_id) {
-        langToRestore = localStorage.getItem('lastSubtitleLanguage');
-        if (!langToRestore) {
-          try {
-            const settings = await invoke('get_settings');
-            langToRestore = settings.subtitle_language || null;
-          } catch (e) { /* ignore */ }
+      const params = getTrackPrefParams();
+      let prefs = null;
+      if (rememberPrefs && params) {
+        const prefCacheKey = `${params.magnetLink}|${params.fileIndex}|${params.season}|${params.episode}`;
+        if (loadedTrackPrefsKey !== prefCacheKey) {
+          loadedTrackPrefs = await invoke('get_track_preference', params);
+          loadedTrackPrefsKey = prefCacheKey;
+        }
+        prefs = loadedTrackPrefs;
+      }
+
+      if (!audioPrefApplied && !userPickedAudio) {
+        const tracks = videoMetadata?.audio_tracks || [];
+        if (tracks.length > 0) {
+          if (rememberPrefs) {
+            await restoreAudioTrack(prefs);
+          }
+          audioPrefApplied = true;
         }
       }
 
-      await restoreAudioTrack(prefs);
-
-      if (prefs) {
-        if (prefs.subtitle_track_id != null && prefs.subtitle_track_id > 0) {
-          await invoke("mpv_run_command", { args: ["set", "sid", String(prefs.subtitle_track_id)] }).catch(() => {});
-        }
-        if (prefs.subtitle_offset != null) {
+      if (!offsetPrefApplied) {
+        if (rememberPrefs && prefs?.subtitle_offset != null) {
           subtitleOffset = prefs.subtitle_offset;
           await invoke("mpv_set_option_string", { name: "sub-delay", value: String(subtitleOffset) }).catch(() => {});
         }
+        offsetPrefApplied = true;
       }
 
-      if (langToRestore && externalSubtitles.length > 0) {
-        await applySubtitleLangPreference(langToRestore);
+      if (!subtitlePrefApplied && !userPickedSubtitle) {
+        const mode = rememberPrefs
+          ? (prefs?.subtitle_mode ||
+              (prefs?.subtitle_track_id != null && prefs.subtitle_track_id >= 0
+                ? "embedded"
+                : (prefs?.subtitle_url || prefs?.subtitle_language ? "external" : null)))
+          : null;
+
+        if (mode === "off") {
+          await disableSubtitles({ persist: false, userInitiated: false });
+          subtitlePrefApplied = true;
+        } else if (mode === "embedded") {
+          const tracks = videoMetadata?.subtitle_tracks;
+          if (videoMetadata && Array.isArray(tracks)) {
+            const wantedId = prefs?.subtitle_track_id;
+            const wantedLang = (prefs?.subtitle_language || "").toLowerCase();
+            const wantedTitle = (prefs?.subtitle_track_title || "").toLowerCase();
+            const wantedIdx = prefs?.subtitle_track_index;
+
+            let idx = -1;
+            if (wantedId != null) {
+              const byId = tracks.findIndex(t => t.id === wantedId);
+              if (byId >= 0) {
+                const tLang = (tracks[byId].lang || "").toLowerCase();
+                if (!wantedLang || !tLang || tLang === wantedLang) {
+                  idx = byId;
+                }
+              }
+            }
+            if (idx < 0 && wantedLang) {
+              if (wantedTitle) {
+                idx = tracks.findIndex(
+                  t =>
+                    (t.lang || "").toLowerCase() === wantedLang &&
+                    (t.title || "").toLowerCase() === wantedTitle
+                );
+              }
+              if (idx < 0) {
+                idx = tracks.findIndex(t => (t.lang || "").toLowerCase() === wantedLang);
+              }
+            }
+            if (idx < 0 && wantedTitle) {
+              idx = tracks.findIndex(t => (t.title || "").toLowerCase() === wantedTitle);
+            }
+            if (idx < 0 && wantedIdx != null && wantedIdx >= 0 && wantedIdx < tracks.length) {
+              idx = wantedIdx;
+            }
+            if (idx < 0 && wantedId != null) {
+              idx = tracks.findIndex(t => t.id === wantedId);
+            }
+
+            if (idx >= 0) {
+              const ok = await selectSubtitle(tracks[idx], idx, { persist: false, userInitiated: false });
+              if (ok) subtitlePrefApplied = true;
+            } else if (wantedLang && externalSubtitles.length > 0) {
+              const match = externalSubtitles.find(s => matchesSubLang(s, wantedLang));
+              if (match) {
+                const extIdx = externalSubtitles.indexOf(match);
+                await selectSubtitle(match, externalTrackIndex(extIdx), { persist: false, userInitiated: false });
+              }
+              subtitlePrefApplied = true;
+            } else if (!loadingExternalSubs) {
+              subtitlePrefApplied = true;
+            }
+          }
+        } else if (mode === "local") {
+          const targetPath = localSubtitlePath || prefs?.subtitle_path || null;
+          if (targetPath) {
+            if (!localSubtitlePath) {
+              localSubtitlePath = targetPath;
+            }
+            const localIdx = videoMetadata?.subtitle_tracks?.length || 0;
+            const localTrack = { source: "local", url: localSubtitlePath, lang: null, language: null };
+            const ok = await selectSubtitle(localTrack, localIdx, { persist: false, userInitiated: false });
+            if (ok) subtitlePrefApplied = true;
+          } else if (localSubtitleChecked) {
+            subtitlePrefApplied = true;
+          }
+        } else if (mode === "file") {
+          if (prefs?.subtitle_path) {
+            let existingIdx = loadedFileSubtitles.findIndex(t => t.url === prefs.subtitle_path);
+            let addedNow = false;
+            if (existingIdx < 0) {
+              loadedFileSubtitles = [
+                ...loadedFileSubtitles,
+                {
+                  source: "file",
+                  url: prefs.subtitle_path,
+                  title: prefs.subtitle_name || displaySubtitleFileName(prefs.subtitle_path),
+                  ext: subtitleFileBadge(prefs.subtitle_path),
+                  lang: null,
+                  language: null,
+                },
+              ];
+              existingIdx = loadedFileSubtitles.length - 1;
+              addedNow = true;
+            }
+            const ok = await selectSubtitle(
+              loadedFileSubtitles[existingIdx],
+              fileTrackIndex(existingIdx),
+              { persist: false, userInitiated: false }
+            );
+            if (!ok && addedNow) {
+              loadedFileSubtitles = loadedFileSubtitles.filter((_, i) => i !== existingIdx);
+            }
+          }
+          subtitlePrefApplied = true;
+        } else if (mode === "external") {
+          let restored = false;
+          let triedExact = false;
+
+          if (prefs?.subtitle_url) {
+            const exactIdx = externalSubtitles.findIndex(s => s.url === prefs.subtitle_url);
+            if (exactIdx >= 0) {
+              triedExact = true;
+              const track = externalSubtitles[exactIdx];
+              if (prefs.subtitle_path && !subtitleFiles.has(track.url)) {
+                subtitleFiles.set(track.url, prefs.subtitle_path);
+              }
+              restored = await selectSubtitle(track, externalTrackIndex(exactIdx), {
+                persist: false,
+                userInitiated: false,
+              });
+              if (restored) {
+                subtitlePrefApplied = true;
+              }
+            }
+          }
+
+          if (!restored && !triedExact && (prefs?.subtitle_path || prefs?.subtitle_url)) {
+            const syntheticUrl = prefs.subtitle_url || `saved-file://${prefs.subtitle_path}`;
+            const rememberedTrack = {
+              id: `saved-${prefs.subtitle_source || "ext"}`,
+              url: syntheticUrl,
+              language: prefs.subtitle_language || "",
+              lang: prefs.subtitle_language || "",
+              display: prefs.subtitle_name || prefs.subtitle_language || "Saved Subtitle",
+              name: prefs.subtitle_name || prefs.subtitle_language || "Saved Subtitle",
+              source: prefs.subtitle_source || "external",
+              release_name: prefs.subtitle_release_name || null,
+            };
+            if (prefs.subtitle_path) {
+              subtitleFiles.set(syntheticUrl, prefs.subtitle_path);
+            }
+            let idx = externalSubtitles.findIndex(s => s.url === syntheticUrl);
+            let addedNow = false;
+            if (idx < 0) {
+              const next = [...externalSubtitles, rememberedTrack];
+              next.sort((a, b) =>
+                (a.language || "").toLowerCase().localeCompare((b.language || "").toLowerCase())
+              );
+              externalSubtitles = next;
+              idx = externalSubtitles.findIndex(s => s.url === syntheticUrl);
+              addedNow = true;
+            }
+            if (idx >= 0) {
+              restored = await selectSubtitle(externalSubtitles[idx], externalTrackIndex(idx), {
+                persist: false,
+                userInitiated: false,
+              });
+              if (restored) {
+                subtitlePrefApplied = true;
+              } else if (addedNow) {
+                externalSubtitles = externalSubtitles.filter(s => s.url !== syntheticUrl);
+              }
+            }
+          }
+
+          if (!restored && !loadingExternalSubs) {
+            let match = findBestExternalSubtitleMatch(externalSubtitles, prefs);
+            if (
+              !match &&
+              prefs?.subtitle_source &&
+              prefs.subtitle_source.toLowerCase() !== "subdl" &&
+              !triedManualExtForRestore &&
+              !extensionSubsFetched
+            ) {
+              if (manualSubtitleExtensions.length === 0) {
+                await loadManualSubtitleExtensions();
+              }
+              if (manualSubtitleExtensions.length > 0) {
+                triedManualExtForRestore = true;
+                await fetchExtensionSubtitles();
+                match = findBestExternalSubtitleMatch(externalSubtitles, prefs);
+              }
+            }
+            if (match) {
+              const idx = externalSubtitles.indexOf(match);
+              const ok = await selectSubtitle(match, externalTrackIndex(idx), {
+                persist: false,
+                userInitiated: false,
+              });
+              if (ok) subtitlePrefApplied = true;
+            } else {
+              subtitlePrefApplied = true;
+            }
+          }
+        } else {
+          // No per-item/per-torrent pref: fall back to last-used or global setting
+          const langToRestore =
+            (rememberPrefs ? localStorage.getItem('lastSubtitleLanguage') : null) ||
+            settings?.subtitle_language ||
+            null;
+          if (!langToRestore) {
+            subtitlePrefApplied = true;
+          } else if (externalSubtitles.length > 0) {
+            const targetLower = langToRestore.toLowerCase();
+            const match = externalSubtitles.find(s => matchesSubLang(s, targetLower));
+            if (match) {
+              const idx = externalSubtitles.indexOf(match);
+              await selectSubtitle(match, externalTrackIndex(idx), {
+                persist: false,
+                userInitiated: false,
+              });
+            }
+            if (!loadingExternalSubs || match) {
+              subtitlePrefApplied = true;
+            }
+          } else if (!loadingExternalSubs) {
+            subtitlePrefApplied = true;
+          }
+        }
       }
     } catch (error) {
       console.error('[track prefs] error loading preferences:', error);
+    } finally {
+      restoringTrackPrefs = false;
+      if (pendingTrackPrefsRestore) {
+        pendingTrackPrefsRestore = false;
+        restoreTrackPreferences();
+      }
     }
   }
 
   async function saveTrackPreferences() {
-    if (!magnetLink) return;
+    const params = getTrackPrefParams();
+    if (!params) return;
     try {
       const audioTrack = videoMetadata?.audio_tracks?.[selectedAudioTrack] ?? null;
-      const audioTrackId = audioTrack?.id ?? null;
-      const audioLanguage = audioTrack?.lang || null;
-      const embeddedCount = videoMetadata?.subtitle_tracks?.length || 0;
-      let subtitleTrackId = null;
-      let subtitleLanguage = null;
-      if (selectedSubtitleTrack >= 0) {
-        if (selectedSubtitleTrack < embeddedCount) {
-          // embedded — save the mpv track id for sid restoration
-          subtitleTrackId = videoMetadata?.subtitle_tracks?.[selectedSubtitleTrack]?.id ?? null;
+      const audioTrackId = audioTrack?.id ?? loadedTrackPrefs?.audio_track_id ?? null;
+      const audioLanguage = audioTrack?.lang || loadedTrackPrefs?.audio_language || null;
+
+      let subFields;
+      if (activeSubtitleSelection) {
+        const sel = activeSubtitleSelection;
+        if (sel.mode === "off") {
+          subFields = {
+            subtitle_mode: "off",
+            subtitle_track_id: null,
+            subtitle_track_index: null,
+            subtitle_track_title: null,
+            subtitle_language: null,
+            subtitle_url: null,
+            subtitle_source: null,
+            subtitle_name: null,
+            subtitle_release_name: null,
+            subtitle_path: null,
+          };
+        } else if (sel.mode === "embedded") {
+          subFields = {
+            subtitle_mode: "embedded",
+            subtitle_track_id: sel.trackId ?? null,
+            subtitle_track_index: sel.trackIndex ?? null,
+            subtitle_track_title: sel.title || null,
+            subtitle_language: sel.lang || null,
+            subtitle_url: null,
+            subtitle_source: null,
+            subtitle_name: null,
+            subtitle_release_name: null,
+            subtitle_path: null,
+          };
+        } else if (sel.mode === "local") {
+          subFields = {
+            subtitle_mode: "local",
+            subtitle_track_id: null,
+            subtitle_track_index: null,
+            subtitle_track_title: null,
+            subtitle_language: null,
+            subtitle_url: null,
+            subtitle_source: "local",
+            subtitle_name: "Local Pack",
+            subtitle_release_name: null,
+            subtitle_path: sel.path || null,
+          };
+        } else if (sel.mode === "file") {
+          subFields = {
+            subtitle_mode: "file",
+            subtitle_track_id: null,
+            subtitle_track_index: null,
+            subtitle_track_title: null,
+            subtitle_language: null,
+            subtitle_url: null,
+            subtitle_source: "file",
+            subtitle_name: sel.name || null,
+            subtitle_release_name: null,
+            subtitle_path: sel.path || null,
+          };
         } else {
-          // external — save language for cross-episode restoration
-          subtitleLanguage = selectedSubtitleLanguage;
-          if (subtitleLanguage) localStorage.setItem('lastSubtitleLanguage', subtitleLanguage);
+          if (sel.language) {
+            try { localStorage.setItem('lastSubtitleLanguage', sel.language); } catch {}
+          }
+          subFields = {
+            subtitle_mode: "external",
+            subtitle_track_id: null,
+            subtitle_track_index: null,
+            subtitle_track_title: null,
+            subtitle_language: sel.language || null,
+            subtitle_url: sel.url || null,
+            subtitle_source: sel.source || null,
+            subtitle_name: sel.name || null,
+            subtitle_release_name: sel.releaseName || null,
+            subtitle_path: sel.path || null,
+          };
         }
+      } else {
+        subFields = {
+          subtitle_mode: loadedTrackPrefs?.subtitle_mode ?? null,
+          subtitle_track_id: loadedTrackPrefs?.subtitle_track_id ?? null,
+          subtitle_track_index: loadedTrackPrefs?.subtitle_track_index ?? null,
+          subtitle_track_title: loadedTrackPrefs?.subtitle_track_title ?? null,
+          subtitle_language: loadedTrackPrefs?.subtitle_language ?? null,
+          subtitle_url: loadedTrackPrefs?.subtitle_url ?? null,
+          subtitle_source: loadedTrackPrefs?.subtitle_source ?? null,
+          subtitle_name: loadedTrackPrefs?.subtitle_name ?? null,
+          subtitle_release_name: loadedTrackPrefs?.subtitle_release_name ?? null,
+          subtitle_path: loadedTrackPrefs?.subtitle_path ?? null,
+        };
       }
-      await invoke('save_track_preference', {
-        magnetLink,
-        audioTrackId,
-        audioLanguage,
-        subtitleTrackId,
-        subtitleLanguage,
-        subtitleOffset: subtitleOffset !== 0 ? subtitleOffset : null
+
+      const preference = {
+        audio_track_id: audioTrackId,
+        audio_language: audioLanguage,
+        ...subFields,
+        subtitle_offset: subtitleOffset !== 0 ? subtitleOffset : null,
+      };
+
+      const savedPref = await invoke('save_track_preference', {
+        ...params,
+        preference,
       });
+      const prefCacheKey = `${params.magnetLink}|${params.fileIndex}|${params.season}|${params.episode}`;
+      loadedTrackPrefs = savedPref || preference;
+      loadedTrackPrefsKey = prefCacheKey;
     } catch (error) {
       console.error('[track prefs] error saving preferences:', error);
     }
@@ -583,15 +1007,30 @@ let currentSkipSection = null;
   // Check for a local subtitle pack for this episode
   $: {
     if (mediaId && mediaType === "tv" && seasonNum != null && episodeNum != null) {
+      localSubtitleChecked = false;
       invoke("get_subtitle_pack_for_episode", {
         showId: Number(mediaId),
         season: Number(seasonNum),
         episode: Number(episodeNum),
       })
-        .then(path => { localSubtitlePath = path || null; })
-        .catch(() => { localSubtitlePath = null; });
+        .then(path => {
+          localSubtitlePath = path || null;
+          localSubtitleChecked = true;
+          if (activeSubtitleSelection?.mode === "external" && activeSubtitleSelection.track?.url) {
+            const syncedIdx = menuIndexForSource(activeSubtitleSelection.track.url);
+            if (syncedIdx >= 0) selectedSubtitleTrack = syncedIdx;
+          }
+          if (playerFileLoaded && !subtitlePrefApplied && !userPickedSubtitle) {
+            restoreTrackPreferences();
+          }
+        })
+        .catch(() => {
+          localSubtitlePath = null;
+          localSubtitleChecked = true;
+        });
     } else {
       localSubtitlePath = null;
+      localSubtitleChecked = true;
     }
   }
 
@@ -686,22 +1125,32 @@ let currentSkipSection = null;
     }
 
     try {
+      let finalSubs = subs;
+      if (activeSubtitleSelection?.mode === "external" && activeSubtitleSelection.track?.url) {
+        const activeUrl = activeSubtitleSelection.track.url;
+        if (!finalSubs.some(s => s.url === activeUrl)) {
+          finalSubs = [...finalSubs, activeSubtitleSelection.track];
+        }
+      }
       // Sort subtitles alphabetically by language
-      subs.sort((a, b) => {
+      finalSubs.sort((a, b) => {
         const langA = (a.language || "").toLowerCase();
         const langB = (b.language || "").toLowerCase();
         return langA.localeCompare(langB);
       });
 
-      externalSubtitles = subs;
-      console.log("loaded external subtitles:", externalSubtitles.length);
-
-      // Try to apply subtitle preference if external subs were loaded
-      if (subs.length > 0 && magnetLink) {
-        setTimeout(() => loadTrackPreferences(), 100);
+      externalSubtitles = finalSubs;
+      if (activeSubtitleSelection?.mode === "external" && activeSubtitleSelection.track?.url) {
+        const syncedIdx = menuIndexForSource(activeSubtitleSelection.track.url);
+        if (syncedIdx >= 0) selectedSubtitleTrack = syncedIdx;
       }
+      console.log("loaded external subtitles:", externalSubtitles.length);
     } finally {
       loadingExternalSubs = false;
+    }
+
+    if (playerFileLoaded && !subtitlePrefApplied && !userPickedSubtitle) {
+      restoreTrackPreferences();
     }
   }
 
@@ -739,17 +1188,31 @@ let currentSkipSection = null;
       // Merge, dropping duplicates by URL
       const seen = new Set(externalSubtitles.map(s => s.url));
       const merged = externalSubtitles.concat(extSubs.filter(s => !seen.has(s.url)));
+      if (activeSubtitleSelection?.mode === "external" && activeSubtitleSelection.track?.url) {
+        const activeUrl = activeSubtitleSelection.track.url;
+        if (!merged.some(s => s.url === activeUrl)) {
+          merged.push(activeSubtitleSelection.track);
+        }
+      }
       merged.sort((a, b) => {
         const langA = (a.language || "").toLowerCase();
         const langB = (b.language || "").toLowerCase();
         return langA.localeCompare(langB);
       });
       externalSubtitles = merged;
+      if (activeSubtitleSelection?.mode === "external" && activeSubtitleSelection.track?.url) {
+        const syncedIdx = menuIndexForSource(activeSubtitleSelection.track.url);
+        if (syncedIdx >= 0) selectedSubtitleTrack = syncedIdx;
+      }
       extensionSubsFetched = true;
     } catch (error) {
       console.error("failed to fetch extension subtitles:", error);
     } finally {
       fetchingExtensionSubs = false;
+    }
+
+    if (playerFileLoaded && !subtitlePrefApplied && !userPickedSubtitle) {
+      restoreTrackPreferences();
     }
   }
 
@@ -823,6 +1286,7 @@ let currentSkipSection = null;
   // mpv opens directly at the resume point, so nothing from the start of the file is
   // fetched or decoded first
   async function loadIntoPlayer(path) {
+    resetTrackPrefsForNewLoad();
     const resumePosition = initialTimestamp > 0 && !hasSeekedToInitial ? initialTimestamp : null;
     if (resumePosition !== null) hasSeekedToInitial = true;
     await invoke("load_file", { path, resumePosition });
@@ -2053,6 +2517,8 @@ let currentSkipSection = null;
     const track = videoMetadata?.audio_tracks?.[index];
     if (!track) return;
     selectedAudioTrack = index;
+    userPickedAudio = true;
+    audioPrefApplied = true;
     loadingAudio = true;
     try {
       await invoke("mpv_run_command", { args: ["set", "aid", String(track.id)] });
@@ -2062,6 +2528,7 @@ let currentSkipSection = null;
     } finally {
       loadingAudio = false;
       showAudioMenu = false;
+      showAudioSubmenu = false;
     }
     saveTrackPreferences();
   }
@@ -2071,11 +2538,21 @@ let currentSkipSection = null;
     const existing = addedSubTracks.find(t => subtitleSourceUrl(t) === url);
     if (existing) {
       await invoke("mpv_run_command", { args: ["set", "sid", String(existing.id)] });
-      return;
+      return subtitleFiles.get(url) || existing.external_filename || url;
+    }
+    const cached = subtitleFiles.get(url);
+    if (cached) {
+      try {
+        await invoke("mpv_run_command", { args: ["sub-add", cached, "select"] });
+        return cached;
+      } catch {
+        subtitleFiles.delete(url);
+      }
     }
     const path = await getPath();
     subtitleFiles.set(url, path);
     await invoke("mpv_run_command", { args: ["sub-add", path, "select"] });
+    return path;
   }
 
   let downloadingSubUrl = null;
@@ -2141,33 +2618,83 @@ let currentSkipSection = null;
     }
   }
 
-  async function selectSubtitle(track, trackIndex) {
+  async function selectSubtitle(track, trackIndex, { persist = true, userInitiated = true } = {}) {
+    if (!track) return false;
+    const prevTrack = selectedSubtitleTrack;
+    const prevLang = selectedSubtitleLanguage;
+    const prevSelection = activeSubtitleSelection;
     selectedSubtitleTrack = trackIndex;
     loadingSubtitle = true;
     try {
       if (track.source === "local") {
         // Local subtitle pack file — load directly from disk
-        await loadSubtitleSource(track.url, async () => track.url);
+        const path = await loadSubtitleSource(track.url, async () => track.url);
         selectedSubtitleLanguage = null;
-      } else if (track.url && /^https?:/i.test(track.url)) {
-        // External subtitle (SubDL or extension source) — download (and
-        // unzip if needed) to a temp file, then load via sub-add
-        await loadSubtitleSource(track.url, () => invoke("download_subtitle", { url: track.url }));
-        selectedSubtitleLanguage = track.lang || track.language;
+        activeSubtitleSelection = { mode: "local", path };
+      } else if (track.source === "file") {
+        // User-selected subtitle file from disk
+        const path = await loadSubtitleSource(track.url, async () => track.url);
+        selectedSubtitleLanguage = null;
+        activeSubtitleSelection = {
+          mode: "file",
+          path,
+          name: track.title || displaySubtitleFileName(path),
+        };
+      } else if (track.url && (/^https?:/i.test(track.url) || track.url.startsWith("saved-file://"))) {
+        // External subtitle (SubDL, extension source, or cached copy)
+        const path = await loadSubtitleSource(track.url, () =>
+          track.url.startsWith("saved-file://")
+            ? Promise.resolve(track.url.slice("saved-file://".length))
+            : invoke("download_subtitle", { url: track.url })
+        );
+        const lang = track.lang || track.language || null;
+        selectedSubtitleLanguage = lang;
+        activeSubtitleSelection = {
+          mode: "external",
+          track,
+          url: track.url.startsWith("saved-file://") ? null : track.url,
+          source: track.source || null,
+          name: track.name || track.display || null,
+          language: lang,
+          releaseName: track.release_name || null,
+          path,
+        };
       } else {
         // Embedded subtitle — use mpv track id
-        const subTrack = videoMetadata?.subtitle_tracks?.[trackIndex];
-        if (subTrack) {
-          await invoke("mpv_run_command", { args: ["set", "sid", String(subTrack.id)] });
+        const subTrack = videoMetadata?.subtitle_tracks?.[trackIndex] ?? track;
+        if (!subTrack || subTrack.id == null) {
+          throw new Error("Embedded subtitle track unavailable");
         }
+        await invoke("mpv_run_command", { args: ["set", "sid", String(subTrack.id)] });
         selectedSubtitleLanguage = null;
+        activeSubtitleSelection = {
+          mode: "embedded",
+          trackId: subTrack.id,
+          trackIndex,
+          lang: subTrack.lang || null,
+          title: subTrack.title || null,
+        };
       }
-      saveTrackPreferences();
+      if (userInitiated) {
+        userPickedSubtitle = true;
+        subtitlePrefApplied = true;
+      }
+      if (persist) {
+        await saveTrackPreferences();
+      }
+      return true;
     } catch (error) {
       console.error("Failed to load subtitle:", error);
+      selectedSubtitleTrack = prevTrack;
+      selectedSubtitleLanguage = prevLang;
+      activeSubtitleSelection = prevSelection;
+      return false;
     } finally {
       loadingSubtitle = false;
-      showSubtitleMenu = false;
+      if (userInitiated) {
+        showSubtitleMenu = false;
+        showSubtitleSubmenu = false;
+      }
     }
   }
 
@@ -2180,23 +2707,44 @@ let currentSkipSection = null;
     if (!selected) return;
     const path = normalizeDialogPath(selected);
     if (!path) return;
-    loadingSubtitle = true;
-    try {
-      await invoke("mpv_run_command", { args: ["sub-add", path, "select"] });
-    } catch (e) {
-      console.error("Failed to load subtitle file:", e);
-    } finally {
-      loadingSubtitle = false;
+    let existingIdx = loadedFileSubtitles.findIndex(t => t.url === path);
+    let addedNow = false;
+    if (existingIdx < 0) {
+      loadedFileSubtitles = [
+        ...loadedFileSubtitles,
+        {
+          source: "file",
+          url: path,
+          title: displaySubtitleFileName(path),
+          ext: subtitleFileBadge(path),
+          lang: null,
+          language: null,
+        },
+      ];
+      existingIdx = loadedFileSubtitles.length - 1;
+      addedNow = true;
+    }
+    const ok = await selectSubtitle(loadedFileSubtitles[existingIdx], fileTrackIndex(existingIdx));
+    if (!ok && addedNow) {
+      loadedFileSubtitles = loadedFileSubtitles.filter((_, i) => i !== existingIdx);
     }
   }
 
-  async function disableSubtitles() {
+  async function disableSubtitles({ persist = true, userInitiated = true } = {}) {
     selectedSubtitleTrack = -1;
     selectedSubtitleLanguage = null;
     loadingSubtitle = false;
+    activeSubtitleSelection = { mode: "off" };
     await invoke("mpv_run_command", { args: ["set", "sid", "no"] }).catch(() => {});
-    saveTrackPreferences();
-    showSubtitleMenu = false;
+    if (userInitiated) {
+      userPickedSubtitle = true;
+      subtitlePrefApplied = true;
+      showSubtitleMenu = false;
+      showSubtitleSubmenu = false;
+    }
+    if (persist) {
+      await saveTrackPreferences();
+    }
   }
 
   async function jumpToChapter(startTime) {
@@ -3121,6 +3669,9 @@ let currentSkipSection = null;
           : sourceUrl ? menuIndexForSource(sourceUrl)
           : subtitleTracks.indexOf(selectedSub);
       }
+      if (playerFileLoaded && (!audioPrefApplied || !subtitlePrefApplied)) {
+        setTimeout(() => restoreTrackPreferences(), 50);
+      }
     }));
 
     mpvUnlisteners.push(await listen("mpv-chapters-update", (event) => {
@@ -3136,12 +3687,13 @@ let currentSkipSection = null;
       loading = false;
       playing = true;
       loadingPhase = "ready";
+      playerFileLoaded = true;
       rawSeekableRanges = []; // stale ranges from the previous file
       if (isMobile) scheduleControlsHide();
       setTimeout(async () => {
         await applyAllSubtitleSettingsToMpv();
-        await loadTrackPreferences();
-      }, 500);
+        await restoreTrackPreferences();
+      }, 250);
     }));
 
     mpvUnlisteners.push(await listen("mpv-end-file", async (event) => {
@@ -3211,6 +3763,11 @@ let currentSkipSection = null;
       }
     }
     clearTimeout(stallTimer);
+    if (saveTimeout) {
+      clearTimeout(saveTimeout);
+      saveTimeout = null;
+      saveTrackPreferences();
+    }
     // the interval only saves every 10s, so flush the final position on close
     saveProgress();
     clearInterval(pollInterval);
@@ -3991,7 +4548,7 @@ let currentSkipSection = null;
             <button
               class="player-track-option menu-item"
               class:active={selectedSubtitleTrack === -1}
-              on:click={disableSubtitles}
+              on:click={() => disableSubtitles()}
             >
               <span class="player-track-info">Off</span>
             </button>
@@ -4048,10 +4605,29 @@ let currentSkipSection = null;
                 {/if}
               </button>
             {/if}
+            {#if loadedFileSubtitles.length > 0}
+              {#each loadedFileSubtitles as track, i}
+                {@const trackIndex = fileTrackIndex(i)}
+                <button
+                  class="player-track-option menu-item"
+                  class:active={selectedSubtitleTrack === trackIndex}
+                  on:click={() => selectSubtitle(track, trackIndex)}
+                  disabled={loadingSubtitle && selectedSubtitleTrack !== trackIndex}
+                >
+                  <span class="player-track-info">
+                    <i class="ri-file-text-line" style="color: var(--accent-color); font-size: 14px;"></i>
+                    <span class="player-track-lang">{track.title}</span>
+                  </span>
+                  <span class="player-track-badge local-badge">{track.ext}</span>
+                  {#if loadingSubtitle && selectedSubtitleTrack === trackIndex}
+                    <span class="loading-spinner-small"></span>
+                  {/if}
+                </button>
+              {/each}
+            {/if}
             {#if externalSubtitles.length > 0}
-              {@const embeddedCount = videoMetadata?.subtitle_tracks?.length || 0}
               {#each externalSubtitles as track, i}
-                {@const trackIndex = embeddedCount + (localSubtitlePath ? 1 : 0) + i}
+                {@const trackIndex = externalTrackIndex(i)}
                 <div class="player-track-row">
                   <button
                     class="player-track-option menu-item"
