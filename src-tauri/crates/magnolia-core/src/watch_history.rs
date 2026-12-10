@@ -24,6 +24,14 @@ pub struct WatchHistoryItem {
     pub last_season_number: Option<u32>,
     #[serde(default)]
     pub last_season_episode_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_item_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imdb_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tmdb_id: Option<u32>,
 }
 
 impl WatchHistoryItem {
@@ -87,6 +95,10 @@ impl WatchHistoryItem {
                 .and_then(|n| n.as_u64())
                 .map(|n| n as u32)
                 .or_else(|| number("last_season_episode_count")),
+            catalog_id: text("catalog_id"),
+            catalog_item_id: text("catalog_item_id"),
+            imdb_id: text("imdb_id"),
+            tmdb_id: number("tmdb_id"),
         }
     }
 }

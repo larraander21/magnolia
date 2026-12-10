@@ -1,5 +1,6 @@
 <script>
-  import { searchMulti, getImageUrl } from './tmdb.js';
+  import { getImageUrl } from './tmdb.js';
+  import { searchCatalogs } from './catalog.js';
   import { onMount } from 'svelte';
   import { getRatingColor } from './utils/colorUtils.js';
   import { isMacOS as isMac, isMobile } from './utils/platform.js';
@@ -71,7 +72,7 @@
     
     searching = true;
     try {
-      const response = await searchMulti(searchQuery, 1);
+      const response = await searchCatalogs(searchQuery, 1);
       searchResults = (response.results || [])
         .filter(item => item.media_type !== 'person')
         .sort((a, b) => (b.popularity || 0) - (a.popularity || 0));
@@ -90,10 +91,11 @@
     loadingMore = true;
     try {
       const nextPage = searchPage + 1;
-      const response = await searchMulti(searchQuery, nextPage);
+      const response = await searchCatalogs(searchQuery, nextPage);
       const newResults = (response.results || [])
         .filter(item => item.media_type !== 'person');
-      searchResults = [...searchResults, ...newResults];
+      const seen = new Set(searchResults.map(r => `${r.id}-${r.media_type}`));
+      searchResults = [...searchResults, ...newResults.filter(r => !seen.has(`${r.id}-${r.media_type}`))];
       searchPage = nextPage;
     } catch (err) {
       console.error('Load more search error:', err);

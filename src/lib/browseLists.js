@@ -1,4 +1,5 @@
 import { tmdbGet, getPersonCredits } from './tmdb.js';
+import { fetchCatalogRowItems } from './catalog.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const ANIMATION_GENRE = 16;
@@ -182,6 +183,15 @@ async function fetchPersonList(personId) {
 }
 
 export async function fetchBrowseList({ category, type = 'all', filterId = null, page: pageNumber = 1 }) {
+  if (typeof category === 'string' && category.startsWith('ext_catalog:')) {
+    const rest = category.slice('ext_catalog:'.length);
+    const sep = rest.indexOf(':');
+    if (sep > 0) {
+      const extId = rest.slice(0, sep);
+      const rowId = rest.slice(sep + 1);
+      return fetchCatalogRowItems(extId, rowId, pageNumber);
+    }
+  }
   if (category === 'discover_by_genre' || category === 'discover_by_keyword') {
     return fetchTagList(category, filterId, type, pageNumber);
   }

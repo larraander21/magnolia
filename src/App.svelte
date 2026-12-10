@@ -17,13 +17,19 @@
   import { myListStore } from "./lib/stores/listStore.js";
   import { watchHistoryStore } from "./lib/stores/watchHistoryStore.js";
   import { watchProgressStore } from "./lib/stores/watchProgressStore.js";
-  import { modalStore, closeModal } from "./lib/stores/modalStore.js";
+  import { modalStore, openModal, closeModal } from "./lib/stores/modalStore.js";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { invoke } from "@tauri-apps/api/core";
   import { setupLogging } from "./lib/consoleLogger.js";
   import { isLinux, isMacOS, isMobile } from "./lib/utils/platform.js";
   import { scrollHoverGuard } from "./lib/utils/scrollHoverGuard.js";
   import { HOME_ROWS } from "./lib/browseLists.js";
+  import {
+    initCatalogState,
+    tmdbEnabledStore,
+    catalogHomeRowsStore,
+    catalogVersionStore,
+  } from "./lib/catalog.js";
   
   // Initialize console logging to disk
   setupLogging();
@@ -62,6 +68,7 @@
   }
 
   onMount(async () => {
+    initCatalogState();
     try {
       const settings = await invoke('get_settings');
       hideRecommendations = settings.hide_recommendations;
@@ -398,7 +405,7 @@
         <MediaDetail media={selectedMedia} on:close={navigateBack} />
       {:else if !viewAllData}
         <div class="dashboard">
-          {#if !hideRecommendations}
+          {#if !hideRecommendations && $tmdbEnabledStore}
             <RecommendationsCarousel />
           {/if}
 
@@ -427,14 +434,36 @@
             />
           {/if}
 
-          {#each HOME_ROWS as row (row.category)}
+          {#each $catalogHomeRowsStore as row (`${$catalogVersionStore}:${row.ext_id}:${row.id}`)}
             <MediaCarousel
               title={row.title}
-              category={row.category}
-              accentColor={row.accentColor}
+              category={`ext_catalog:${row.ext_id}:${row.id}`}
+              accentColor={row.accent_color || '#6366f1'}
+              fallbackMediaType={row.media_type === 'tv' ? 'tv' : 'movie'}
               watchProgress={$watchProgressStore}
             />
           {/each}
+
+          {#if $tmdbEnabledStore}
+            {#each HOME_ROWS as row (row.category)}
+              <MediaCarousel
+                title={row.title}
+                category={row.category}
+                accentColor={row.accentColor}
+                watchProgress={$watchProgressStore}
+              />
+            {/each}
+          {:else if $catalogHomeRowsStore.length === 0}
+            <div class="catalog-empty-state">
+              <i class="ri-film-line"></i>
+              <h3>No active catalog</h3>
+              <p>TMDB is disabled and no catalog extension is providing home rows. Enable TMDB or install a catalog extension in Extensions.</p>
+              <button class="catalog-empty-btn" on:click={() => openModal('extensions')}>
+                <i class="ri-puzzle-line"></i>
+                Open Extensions
+              </button>
+            </div>
+          {/if}
         </div>
       {/if}
     </div>

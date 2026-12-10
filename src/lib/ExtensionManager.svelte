@@ -20,6 +20,7 @@
   let updatingId = null;
   let confirmRemoveId = null;
 
+  $: catalogSources = extensions.filter(e => e.manifest.type === 'catalog');
   $: trackers = extensions.filter(e => e.manifest.type === 'tracker');
   $: subtitleSources = extensions.filter(e => e.manifest.type === 'subtitles');
   $: debridSources = extensions.filter(e => e.manifest.type === 'debrid');
@@ -232,6 +233,7 @@
         </div>
       {:else}
         {#each [
+          { label: 'Catalogs', icon: 'ri-film-line', items: catalogSources },
           { label: 'Trackers', icon: 'ri-radar-line', items: trackers },
           { label: 'Streaming clients', icon: 'ri-cloud-line', items: debridSources },
           { label: 'Subtitle sources', icon: 'ri-closed-captioning-line', items: subtitleSources },
@@ -250,7 +252,7 @@
                       {#if iconSrc(ext)}
                         <img src={iconSrc(ext)} alt={ext.manifest.name} />
                       {:else}
-                        <i class={ext.manifest.type === 'tracker' ? 'ri-radar-line' : ext.manifest.type === 'debrid' ? 'ri-cloud-line' : 'ri-closed-captioning-line'}></i>
+                        <i class={ext.manifest.type === 'catalog' ? 'ri-film-line' : ext.manifest.type === 'tracker' ? 'ri-radar-line' : ext.manifest.type === 'debrid' ? 'ri-cloud-line' : 'ri-closed-captioning-line'}></i>
                       {/if}
                     </div>
                     <div class="ext-details">
@@ -261,6 +263,9 @@
                         {/if}
                         {#if ext.origin === 'preinstalled'}
                           <span class="ext-badge preinstalled-badge">Preinstalled</span>
+                        {/if}
+                        {#if ext.manifest.type === 'catalog'}
+                          <span class="ext-badge catalog-badge">Catalog</span>
                         {/if}
                         {#if ext.manifest.type === 'tracker' && ext.manifest.is_anime}
                           <span class="ext-badge anime-badge">Anime</span>
@@ -756,6 +761,11 @@
   .ext-badge.debrid-badge {
     background: rgba(120, 160, 230, 0.2);
     color: #b2cbf3;
+  }
+
+  .ext-badge.catalog-badge {
+    background: rgba(245, 180, 90, 0.2);
+    color: #f8d49a;
   }
 
   .ext-meta {
