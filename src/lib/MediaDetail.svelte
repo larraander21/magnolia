@@ -770,6 +770,20 @@ import { invoke } from "@tauri-apps/api/core";
     }
   }
 
+  function getEpisodeTitle(seasonNum, episodeNum) {
+    if (!seasonNum || !episodeNum) return null;
+    const ep = allSeasonsData[seasonNum]?.episodes?.find((e) => e.episode_number === episodeNum);
+    return ep?.name || null;
+  }
+
+  function formatLoadTorrentError(err, fallback) {
+    const raw = typeof err === "string" ? err : err?.message || String(err || "");
+    if (/torbox|debrid|\[[^\]]+\]\s*(?:list_files|resolve)/i.test(raw)) {
+      return raw.replace(/^\[[^\]]+\]\s*(?:list_files|resolve)\(\)\s*failed:\s*/i, "");
+    }
+    return fallback;
+  }
+
   async function handlePlay(seasonNum, episodeNum, forceReselect = false) {
     console.log(
       "Play requested:",
@@ -793,7 +807,12 @@ import { invoke } from "@tauri-apps/api/core";
 
         if (saved) {
           console.log("Found saved torrent:", saved);
-          const success = await startStream(saved.magnet_link, saved.file_index);
+          const success = await startStream(
+            saved.magnet_link,
+            saved.file_index,
+            null,
+            saved.file_name ?? null,
+          );
           if (!success) {
              // If startStream failed (and cleared selection), we should probably stop here
              // The user saw an error modal.
@@ -1044,7 +1063,10 @@ import { invoke } from "@tauri-apps/api/core";
       
     } catch (err) {
       console.error("error loading torrent for manual assignment:", err);
-      showError("Magnolia couldn't read the files in this torrent. It may not have any seeders right now.", { title: "Couldn't load torrent", error: err });
+      showError(
+        formatLoadTorrentError(err, "Magnolia couldn't read the files in this torrent. It may not have any seeders right now."),
+        { title: "Couldn't load torrent", error: err },
+      );
     }
   }
 
@@ -1071,6 +1093,7 @@ import { invoke } from "@tauri-apps/api/core";
 
       // 2. the backend finds the requested episode, remembers it and, for season
       //    packs, every other numbered episode too
+      const isMovie = (media.media_type || details?.media_type) === "movie";
       const matchedFile = await invoke("auto_assign_torrent_files", {
         showId: details.id,
         mediaType: media.media_type,
@@ -1078,12 +1101,21 @@ import { invoke } from "@tauri-apps/api/core";
         episode: pendingPlayRequest.episode,
         magnetLink: torrent.magnet_link,
         files: info.files,
+        episodeTitle: isMovie
+          ? null
+          : getEpisodeTitle(pendingPlayRequest.season, pendingPlayRequest.episode),
+        torrentName: torrent.title || null,
       });
 
       if (matchedFile) {
         console.log("Found matching file:", matchedFile.name);
         torrentManagerRefresh++;
-        startStream(torrent.magnet_link, matchedFile.index, handleId);
+        startStream(
+          torrent.magnet_link,
+          matchedFile.index,
+          handleId,
+          matchedFile.path || matchedFile.name || null,
+        );
         showTorrentSelector = false;
       } else {
         // show manual file selection when nothing matched
@@ -1097,13 +1129,16 @@ import { invoke } from "@tauri-apps/api/core";
         return;
       }
       console.error("Error processing selection:", err);
-      showError("The torrent's file list never arrived. It may have too few seeders, so try again or pick a different source.", { title: "Couldn't load torrent", error: err });
+      showError(
+        formatLoadTorrentError(err, "The torrent's file list never arrived. It may have too few seeders, so try again or pick a different source."),
+        { title: "Couldn't load torrent", error: err },
+      );
     } finally {
       isSelectingTorrent = false;
     }
   }
 
-  async function startStream(magnetLink, fileIndex, existingHandleId = null) {
+  async function startStream(magnetLink, fileIndex, existingHandleId = null, fileName = null) {
     try {
       // the backend adds the torrent for the built-in client (a debrid client
       // streams remotely, so handleId stays null) and picks the start position.
@@ -1118,6 +1153,7 @@ import { invoke } from "@tauri-apps/api/core";
           episode: isMovie ? null : pendingPlayRequest.episode,
           magnetLink,
           fileIndex,
+          fileName: fileName ?? null,
           handleId: existingHandleId,
         },
       });
@@ -1129,6 +1165,12 @@ import { invoke } from "@tauri-apps/api/core";
       const playerTitle = isMovie
         ? (details.title || details.name)
         : `${details.title || details.name} - S${pendingPlayRequest.season}E${pendingPlayRequest.episode}`;
+      const epTitle = isMovie
+        ? null
+        : getEpisodeTitle(
+            plan.season ?? pendingPlayRequest?.season,
+            plan.episode ?? pendingPlayRequest?.episode,
+          );
 
       // Dispatch event to open video player
       isPlayLoading = false;
@@ -1140,6 +1182,8 @@ import { invoke } from "@tauri-apps/api/core";
             metadata: details, // Pass full details for watch history
             handleId: plan.handle_id,
             fileIndex: plan.file_index,
+            selectedFileName: plan.file_name ?? fileName ?? null,
+            initialEpisodeTitle: epTitle,
             magnetLink: plan.magnet_link,
             initialTimestamp: plan.initial_timestamp,
             mediaId: details.id,
@@ -1241,6 +1285,7 @@ import { invoke } from "@tauri-apps/api/core";
           episode: episode,
           magnetLink: magnetLink,
           fileIndex: file.index,
+          fileName: file.path || file.name || null,
         });
       }
 
@@ -1258,7 +1303,12 @@ import { invoke } from "@tauri-apps/api/core";
       }
 
       if (pendingPlayRequest) {
-        startStream(magnetLink, playAssignment.file.index, manualHandleId);
+        startStream(
+          magnetLink,
+          playAssignment.file.index,
+          manualHandleId,
+          playAssignment.file.path || playAssignment.file.name || null,
+        );
       }
       closeFileSelector();
     } catch (err) {

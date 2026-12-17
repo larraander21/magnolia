@@ -101,12 +101,49 @@ impl Drop for HostSlot {
     }
 }
 
+struct RawHttpResponse {
+    status: u16,
+    ok: bool,
+    body: String,
+}
+
 fn http_request(
     method: &str,
     url: &str,
     body: Option<&str>,
     headers: Option<&RhaiMap>,
 ) -> ScriptResult<String> {
+    let raw = http_request_raw_impl(method, url, body, headers)?;
+    if !raw.ok {
+        let snippet: String = raw.body.trim().chars().take(240).collect();
+        if snippet.is_empty() {
+            return Err(format!("http: {} returned status {}", url, raw.status).into());
+        }
+        return Err(format!("http: {} returned status {} ({})", url, raw.status, snippet).into());
+    }
+    Ok(raw.body)
+}
+
+fn http_request_raw(
+    method: &str,
+    url: &str,
+    body: Option<&str>,
+    headers: Option<&RhaiMap>,
+) -> ScriptResult<RhaiMap> {
+    let raw = http_request_raw_impl(method, url, body, headers)?;
+    let mut map = RhaiMap::new();
+    map.insert("status".into(), Dynamic::from_int(raw.status as i64));
+    map.insert("ok".into(), raw.ok.into());
+    map.insert("body".into(), raw.body.into());
+    Ok(map)
+}
+
+fn http_request_raw_impl(
+    method: &str,
+    url: &str,
+    body: Option<&str>,
+    headers: Option<&RhaiMap>,
+) -> ScriptResult<RawHttpResponse> {
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return Err(format!("http: invalid url '{}'", url).into());
     }
@@ -125,7 +162,7 @@ fn http_request(
                 return Err(format!("http: {} kept answering 429 Too Many Requests", url).into())
             }
             Err(RequestError::Failed(e)) => return Err(e.into()),
-            Ok(text) => return Ok(text),
+            Ok(resp) => return Ok(resp),
         }
     }
 }
@@ -141,7 +178,7 @@ fn http_request_once(
     url: &str,
     body: Option<&str>,
     headers: Option<&RhaiMap>,
-) -> Result<String, RequestError> {
+) -> Result<RawHttpResponse, RequestError> {
     let client = http_client();
     let mut req = match method {
         "GET" => client.get(url),
@@ -171,10 +208,11 @@ fn http_request_once(
     let text = resp
         .text()
         .map_err(|e| RequestError::Failed(format!("http: failed to read body from {}: {}", url, e)))?;
-    if !status.is_success() {
-        return Err(RequestError::Failed(format!("http: {} returned status {}", url, status)));
-    }
-    Ok(text)
+    Ok(RawHttpResponse {
+        status: status.as_u16(),
+        ok: status.is_success(),
+        body: text,
+    })
 }
 
 fn dynamic_to_i64(value: &Dynamic, default: i64) -> i64 {
@@ -330,6 +368,10 @@ pub fn build_engine() -> Engine {
     engine.register_fn("http_get", |url: &str, headers: RhaiMap| {
         http_request("GET", url, None, Some(&headers))
     });
+    engine.register_fn("http_get_raw", |url: &str| http_request_raw("GET", url, None, None));
+    engine.register_fn("http_get_raw", |url: &str, headers: RhaiMap| {
+        http_request_raw("GET", url, None, Some(&headers))
+    });
     engine.register_fn("http_get_all", |urls: Array| http_get_all_impl(urls, None));
     engine.register_fn("http_get_all", |urls: Array, headers: RhaiMap| {
         http_get_all_impl(urls, Some(&headers))
@@ -339,6 +381,12 @@ pub fn build_engine() -> Engine {
     });
     engine.register_fn("http_post", |url: &str, body: &str, headers: RhaiMap| {
         http_request("POST", url, Some(body), Some(&headers))
+    });
+    engine.register_fn("http_post_raw", |url: &str, body: &str| {
+        http_request_raw("POST", url, Some(body), None)
+    });
+    engine.register_fn("http_post_raw", |url: &str, body: &str, headers: RhaiMap| {
+        http_request_raw("POST", url, Some(body), Some(&headers))
     });
 
     // ── JSON ──────────────────────────────────────────────────────────
@@ -427,6 +475,9 @@ pub fn build_engine() -> Engine {
     });
     engine.register_fn("magnet_from_hash", |hash: &str, name: &str| magnet_from_hash(hash, name));
     engine.register_fn("magnet_from_hash", |hash: &str| magnet_from_hash(hash, ""));
+    engine.register_fn("pick_debrid_file", |files: Array, opts: RhaiMap| {
+        pick_debrid_file_impl(&files, &opts)
+    });
 
     // the same release parser magnolia runs on every result, for scripts that
     // want to filter on it. results are parsed anyway, so scripts needn't call it.
@@ -447,6 +498,114 @@ pub fn build_engine() -> Engine {
     });
 
     engine
+}
+
+fn map_opt_str(map: &RhaiMap, key: &str) -> Option<String> {
+    let val = map.get(key)?;
+    if val.is_unit() {
+        return None;
+    }
+    let s = val.clone().into_string().ok()?;
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn map_opt_i64(map: &RhaiMap, key: &str) -> Option<i64> {
+    let val = map.get(key)?;
+    if val.is_unit() {
+        return None;
+    }
+    if let Ok(i) = val.as_int() {
+        return Some(i);
+    }
+    if let Ok(f) = val.as_float() {
+        return Some(f as i64);
+    }
+    val.clone()
+        .into_string()
+        .ok()
+        .and_then(|s| s.trim().parse::<i64>().ok())
+}
+
+fn map_opt_u32(map: &RhaiMap, key: &str) -> Option<u32> {
+    map_opt_i64(map, key).and_then(|i| u32::try_from(i).ok())
+}
+
+fn pick_debrid_file_impl(files: &[Dynamic], opts: &RhaiMap) -> Dynamic {
+    let mut orig_ids: Vec<i64> = Vec::with_capacity(files.len());
+    let mut media_files: Vec<crate::files::MediaFile> = Vec::with_capacity(files.len());
+
+    for item in files {
+        let Some(map) = item.read_lock::<RhaiMap>() else {
+            continue;
+        };
+        let Some(id) = map_opt_i64(&map, "id") else {
+            continue;
+        };
+        let path_val = map_opt_str(&map, "path");
+        let name_val = map_opt_str(&map, "name");
+        let short_val = map_opt_str(&map, "short_name");
+        let full_path = path_val
+            .or_else(|| name_val.clone())
+            .or_else(|| short_val.clone())
+            .unwrap_or_default();
+        if full_path.is_empty() {
+            continue;
+        }
+        let base = short_val
+            .as_deref()
+            .map(crate::files::base_name)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| crate::files::base_name(&full_path))
+            .to_string();
+        let size = map_opt_i64(&map, "size").unwrap_or(0).max(0) as u64;
+        let pos = media_files.len();
+        orig_ids.push(id);
+        media_files.push(crate::files::MediaFile {
+            index: pos,
+            name: base,
+            size,
+            path: full_path,
+        });
+    }
+
+    if media_files.is_empty() {
+        return Dynamic::UNIT;
+    }
+
+    let wanted_id = map_opt_i64(opts, "file_id");
+    let mapped_file_id = wanted_id.and_then(|fid| orig_ids.iter().position(|&id| id == fid));
+    let media_type = map_opt_str(opts, "media_type");
+    let file_name = map_opt_str(opts, "file_name");
+    let episode_title = map_opt_str(opts, "episode_title");
+    let torrent_name = map_opt_str(opts, "torrent_name");
+    let allow_largest_fallback = opts
+        .get("allow_largest_fallback")
+        .and_then(|d| d.as_bool().ok())
+        .unwrap_or(true);
+
+    let picked_pos = crate::files::pick_media_file(
+        &media_files,
+        &crate::files::PickOptions {
+            media_type: media_type.as_deref(),
+            season: map_opt_u32(opts, "season"),
+            episode: map_opt_u32(opts, "episode"),
+            episode_title: episode_title.as_deref(),
+            torrent_name: torrent_name.as_deref(),
+            file_id: mapped_file_id,
+            file_name: file_name.as_deref(),
+            allow_largest_fallback,
+        },
+    );
+
+    picked_pos
+        .and_then(|pos| orig_ids.get(pos).copied())
+        .map(Dynamic::from_int)
+        .unwrap_or(Dynamic::UNIT)
 }
 
 fn opt_u32_to_dynamic(v: Option<u32>) -> Dynamic {
@@ -916,6 +1075,7 @@ pub struct DebridResolveContext {
     pub file_name: Option<String>,
     pub season: Option<u32>,
     pub episode: Option<u32>,
+    pub episode_title: Option<String>,
     pub media_type: Option<String>,
 }
 
@@ -948,6 +1108,14 @@ pub fn run_debrid_resolve(
     ctx_map.insert("file_name".into(), opt_string_to_dynamic(ctx.file_name.clone()));
     ctx_map.insert("season".into(), opt_u32_to_dynamic(ctx.season));
     ctx_map.insert("episode".into(), opt_u32_to_dynamic(ctx.episode));
+    ctx_map.insert(
+        "episode_title".into(),
+        opt_string_to_dynamic(ctx.episode_title.clone()),
+    );
+    ctx_map.insert(
+        "torrent_name".into(),
+        opt_string_to_dynamic(magnet::display_name(&ctx.magnet)),
+    );
     ctx_map.insert(
         "media_type".into(),
         opt_string_to_dynamic(ctx.media_type.clone()),
@@ -1702,5 +1870,103 @@ mod tests {
         assert_eq!(bare_ids.results[0]["imdb_id"], "tt0903747");
         assert_eq!(bare_ids.results[1]["tmdb_id"], 550);
         assert_eq!(bare_ids.results[1]["id"], 550);
+    }
+
+    #[test]
+    fn pick_debrid_file_matches_vysetv_behavior() {
+        let script = r##"
+            fn manifest() {
+                #{
+                    name: "Stub Debrid",
+                    version: "1.0.0",
+                    type: "debrid",
+                    debrid_name: "Stub",
+                    fields: []
+                }
+            }
+            fn resolve(ctx) {
+                let files = [
+                    #{ id: 10, name: "Show/Sample/Show.S01E05.sample.mkv", short_name: "Show.S01E05.sample.mkv", size: 10485760 },
+                    #{ id: 11, name: "Show/Season 01/05 - Pilot.mkv", short_name: "05 - Pilot.mkv", size: 900000000 },
+                    #{ id: 12, name: "Show/Season 02/05 - Return.mkv", short_name: "05 - Return.mkv", size: 950000000 },
+                    #{ id: 13, name: "Movie/Sample/sample.mkv", short_name: "sample.mkv", size: 15000000 },
+                    #{ id: 14, name: "Movie/Feature.Film.2024.mkv", short_name: "Feature.Film.2024.mkv", size: 4000000000 }
+                ];
+                let id = pick_debrid_file(files, #{
+                    file_id: ctx.file_id,
+                    file_name: ctx.file_name,
+                    season: ctx.season,
+                    episode: ctx.episode,
+                    episode_title: ctx.episode_title,
+                    torrent_name: ctx.torrent_name,
+                    media_type: ctx.media_type
+                });
+                "https://example.com/stream/" + id
+            }
+        "##;
+
+        let manifest = parse_manifest(script).unwrap();
+
+        // Stale/wrong file_id=10 (sample) or 11 (S01) self-heals to id 12 for S02E05
+        let url = run_debrid_resolve(
+            script,
+            &manifest,
+            &HashMap::new(),
+            &DebridResolveContext {
+                magnet: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".to_string(),
+                file_id: Some(11),
+                file_name: None,
+                season: Some(2),
+                episode: Some(5),
+                episode_title: None,
+                media_type: Some("tv".to_string()),
+            },
+        )
+        .unwrap();
+        assert_eq!(url, "https://example.com/stream/12");
+
+        // Saved file_name overrides stale file_id
+        let url = run_debrid_resolve(
+            script,
+            &manifest,
+            &HashMap::new(),
+            &DebridResolveContext {
+                magnet: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".to_string(),
+                file_id: Some(12),
+                file_name: Some("Show/Season 01/05 - Pilot.mkv".to_string()),
+                season: Some(1),
+                episode: Some(5),
+                episode_title: None,
+                media_type: Some("tv".to_string()),
+            },
+        )
+        .unwrap();
+        assert_eq!(url, "https://example.com/stream/11");
+
+        // Movie ignores sample file_id=13 and picks largest real feature file 14
+        let url = run_debrid_resolve(
+            script,
+            &manifest,
+            &HashMap::new(),
+            &DebridResolveContext {
+                magnet: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".to_string(),
+                file_id: Some(13),
+                file_name: None,
+                season: None,
+                episode: None,
+                episode_title: None,
+                media_type: Some("movie".to_string()),
+            },
+        )
+        .unwrap();
+        assert_eq!(url, "https://example.com/stream/14");
+    }
+
+    #[test]
+    fn bundled_torbox_script_compiles_cleanly() {
+        let src = include_str!("../../extensions/torbox.rhai");
+        let manifest = parse_manifest(src).unwrap();
+        assert_eq!(manifest.ext_type, "debrid");
+        assert!(compiled(src).is_ok());
     }
 }

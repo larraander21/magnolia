@@ -104,9 +104,10 @@ pub async fn save_torrent_selection(
     episode: u32,
     magnet_link: String,
     file_index: usize,
+    file_name: Option<String>,
 ) -> Result<(), String> {
     core.selections
-        .save_selection(show_id, season, episode, magnet_link, file_index)
+        .save_selection_with_name(show_id, season, episode, magnet_link, file_index, file_name)
         .await;
     Ok(())
 }
@@ -177,9 +178,20 @@ pub async fn auto_assign_torrent_files(
     episode: u32,
     magnet_link: String,
     files: Vec<MediaFile>,
+    episode_title: Option<String>,
+    torrent_name: Option<String>,
 ) -> Result<Option<MediaFile>, String> {
     Ok(core
-        .auto_assign_files(show_id, &media_type, season, episode, &magnet_link, &files)
+        .auto_assign_files(
+            show_id,
+            &media_type,
+            season,
+            episode,
+            &magnet_link,
+            &files,
+            episode_title.as_deref(),
+            torrent_name.as_deref(),
+        )
         .await)
 }
 

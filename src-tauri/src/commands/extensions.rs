@@ -87,6 +87,7 @@ pub async fn resolve_debrid_stream(
     file_name: Option<String>,
     season: Option<u32>,
     episode: Option<u32>,
+    episode_title: Option<String>,
     media_type: Option<String>,
 ) -> Result<String, String> {
     let ctx = DebridResolveContext {
@@ -95,6 +96,7 @@ pub async fn resolve_debrid_stream(
         file_name,
         season,
         episode,
+        episode_title,
         media_type,
     };
     core.extensions.resolve_debrid_stream(&ext_id, ctx).await
