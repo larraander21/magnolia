@@ -25,7 +25,7 @@ pub struct MediaFile {
 
 /// last path component. debrid services (TorBox) report the whole path, so a
 /// pack folder like "Show.S01.1080p/" would otherwise take part in matching.
-fn base_name(name: &str) -> &str {
+pub fn base_name(name: &str) -> &str {
     name.rsplit(&['/', '\\'][..]).next().unwrap_or(name)
 }
 
@@ -84,6 +84,7 @@ fn episode_regexes() -> &'static EpisodeRegexes {
 /// (season, episode) numbered in a file name. files that only number the
 /// episode are assumed to belong to `default_season`.
 pub fn parse_episode_number(filename: &str, default_season: u32) -> Option<(u32, u32)> {
+    let filename = base_name(filename);
     let r = episode_regexes();
     let parsed = if let Some(c) = r.season_episode.captures(filename) {
         Some((c[1].parse().ok()?, c[2].parse().ok()?))
@@ -161,5 +162,14 @@ mod tests {
         assert_eq!(parse_episode_number("[Group] Show - 08 [1080p].mkv", 1), Some((1, 8)));
         assert_eq!(parse_episode_number("Show.1920x1080.mkv", 1), None);
         assert_eq!(parse_episode_number("Extras.mkv", 1), None);
+        // pack folder paths from debrid services must not override the file's own episode number
+        assert_eq!(
+            parse_episode_number("Show.S01E01-E08.1080p/Show.S01E05.mkv", 1),
+            Some((1, 5))
+        );
+        assert_eq!(
+            parse_episode_number("[Group] Show - 01-24 (1080p)/[Group] Show - 05 (1080p).mkv", 1),
+            Some((1, 5))
+        );
     }
 }

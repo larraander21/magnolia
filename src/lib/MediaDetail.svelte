@@ -1057,7 +1057,10 @@ import { invoke } from "@tauri-apps/api/core";
     // Store the selected torrent name for display
     selectedTorrentName = torrent.title || "";
 
-    if (!pendingPlayRequest) return;
+    if (!pendingPlayRequest) {
+      isSelectingTorrent = false;
+      return;
+    }
 
     try {
       // 1. get the torrent's video files (from the debrid client when active,
@@ -1095,6 +1098,8 @@ import { invoke } from "@tauri-apps/api/core";
       }
       console.error("Error processing selection:", err);
       showError("The torrent's file list never arrived. It may have too few seeders, so try again or pick a different source.", { title: "Couldn't load torrent", error: err });
+    } finally {
+      isSelectingTorrent = false;
     }
   }
 
