@@ -345,6 +345,7 @@ async function handleQuickPlay() {
           metadata: item,
           handleId: plan.handle_id,
           fileIndex: plan.file_index,
+          selectedFileName: plan.file_name ?? null,
           magnetLink: plan.magnet_link,
           initialTimestamp: plan.initial_timestamp,
           mediaId: item.id,

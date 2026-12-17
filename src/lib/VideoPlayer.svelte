@@ -22,6 +22,8 @@
   export let title = "";
   export let handleId = null;
   export let fileIndex = null;
+  export let selectedFileName = null;
+  export let initialEpisodeTitle = null;
   export let magnetLink = null;
   export let initialTimestamp = 0;
   
@@ -1307,9 +1309,10 @@ let currentSkipSection = null;
         extId: debridExt.id,
         magnet: magnetLink,
         fileId: fileIndex !== null ? Number(fileIndex) : null,
-        fileName: null,
+        fileName: selectedFileName ?? null,
         season: seasonNum ?? null,
         episode: episodeNum ?? null,
+        episodeTitle: mediaType === "movie" ? null : (initialEpisodeTitle || episodeName || null),
         mediaType: mediaType ?? null,
       });
       src = url;
@@ -2144,6 +2147,9 @@ let currentSkipSection = null;
       // Close current player before loading next episode
       dispatch('close');
  
+      const nextEpTitle =
+        episodesData[seasonNum]?.episodes?.find((e) => e.episode_number === nextEpisode)?.name ||
+        null;
       const showName = metadata?.name || metadata?.title || title;
       // VideoPlayer will handle stream preparation and show proper loading phases
       window.dispatchEvent(
@@ -2154,6 +2160,8 @@ let currentSkipSection = null;
             metadata: metadata,
             handleId: plan.handle_id,
             fileIndex: plan.file_index,
+            selectedFileName: plan.file_name ?? null,
+            initialEpisodeTitle: nextEpTitle,
             magnetLink: plan.magnet_link,
             initialTimestamp: plan.initial_timestamp,
             mediaId: mediaId,
@@ -4132,6 +4140,9 @@ let currentSkipSection = null;
  
       if (plan) {
         dispatch('close');
+        const panelEpTitle =
+          episodesData[targetSeason]?.episodes?.find((e) => e.episode_number === targetEpisode)?.name ||
+          null;
         const showName= metadata?.name || metadata?.title || title;
         window.dispatchEvent(new CustomEvent('openVideoPlayer', {
           detail: {
@@ -4140,6 +4151,8 @@ let currentSkipSection = null;
             metadata,
             handleId: plan.handle_id,
             fileIndex: plan.file_index,
+            selectedFileName: plan.file_name ?? null,
+            initialEpisodeTitle: panelEpTitle,
             magnetLink: plan.magnet_link,
             initialTimestamp: plan.initial_timestamp,
             mediaId,

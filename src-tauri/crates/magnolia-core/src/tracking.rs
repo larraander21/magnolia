@@ -9,6 +9,8 @@ use tokio::sync::RwLock;
 pub struct EpisodeTorrent {
     pub magnet_link: String,
     pub file_index: usize, // The specific file index within the torrent
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,16 +55,31 @@ impl TrackingManager {
     }
 
     pub async fn save_selection(&self, show_id: u32, season: u32, episode: u32, magnet_link: String, file_index: usize) {
+        self.save_selection_with_name(show_id, season, episode, magnet_link, file_index, None)
+            .await;
+    }
+
+    pub async fn save_selection_with_name(
+        &self,
+        show_id: u32,
+        season: u32,
+        episode: u32,
+        magnet_link: String,
+        file_index: usize,
+        file_name: Option<String>,
+    ) {
         let mut data = self.data.write().await;
-        
+
         let show = data.shows.entry(show_id).or_default();
         let season_data = show.seasons.entry(season).or_insert_with(|| SeasonTorrent {
             episodes: HashMap::new(),
         });
 
+        let clean_name = file_name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         season_data.episodes.insert(episode, EpisodeTorrent {
             magnet_link,
             file_index,
+            file_name: clean_name,
         });
 
         // Persist to disk
@@ -70,20 +87,35 @@ impl TrackingManager {
             let _ = fs::write(&self.file_path, content);
         }
     }
-    
+
     pub async fn save_multiple_selections(&self, show_id: u32, selections: Vec<(u32, u32, String, usize)>) {
+        let with_names = selections
+            .into_iter()
+            .map(|(s, e, m, idx)| (s, e, m, idx, None))
+            .collect();
+        self.save_multiple_selections_with_names(show_id, with_names)
+            .await;
+    }
+
+    pub async fn save_multiple_selections_with_names(
+        &self,
+        show_id: u32,
+        selections: Vec<(u32, u32, String, usize, Option<String>)>,
+    ) {
         let mut data = self.data.write().await;
-        
+
         let show = data.shows.entry(show_id).or_default();
-        
-        for (season, episode, magnet_link, file_index) in selections {
+
+        for (season, episode, magnet_link, file_index, file_name) in selections {
             let season_data = show.seasons.entry(season).or_insert_with(|| SeasonTorrent {
                 episodes: HashMap::new(),
             });
-            
+
+            let clean_name = file_name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
             season_data.episodes.insert(episode, EpisodeTorrent {
                 magnet_link,
                 file_index,
+                file_name: clean_name,
             });
         }
 

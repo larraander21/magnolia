@@ -99,6 +99,12 @@
         return getHighlight(filename, highlightPatterns);
     }
 
+    function parentFolder(file) {
+        const full = (file?.path || "").replace(/\\/g, "/");
+        const idx = full.lastIndexOf("/");
+        return idx > 0 ? full.slice(0, idx) : "";
+    }
+
     function toggleSort() {
         sortOrder = sortOrder === "asc" ? "desc" : "asc";
     }
@@ -318,6 +324,7 @@
                         {@const previewAssignment = previewAssignments[file.index]}
                         {@const hasPreview = isSelected && !isAssigned && previewAssignment}
                         {@const filenameParts = renderFilenameWithHighlights(file.name)}
+                        {@const folder = parentFolder(file)}
                         <div 
                             class="file-row"
                             class:selected={isSelected}
@@ -345,6 +352,9 @@
                                 </div>
                                 <div class="file-meta">
                                     <span class="file-size">{formatFileSize(file.length || file.size)}</span>
+                                    {#if folder}
+                                        <span class="file-folder" title={folder}>• {folder}</span>
+                                    {/if}
                                 </div>
                             </div>
                             {#if isAssigned}
@@ -696,11 +706,26 @@
 
     .file-meta {
         margin-top: 2px;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
     }
 
     .file-size {
         font-size: 10px;
         color: var(--text-tertiary);
+        flex-shrink: 0;
+    }
+
+    .file-folder {
+        font-size: 10px;
+        color: var(--text-tertiary);
+        opacity: 0.78;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        min-width: 0;
     }
 
     .assignment-group {

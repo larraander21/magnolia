@@ -79,8 +79,8 @@ export function formatFileSize(bytes) {
 
 export function sortFiles(files, sortOrder) {
     return [...files].sort((a, b) => {
-        const nameA = a.name.toLowerCase();
-        const nameB = b.name.toLowerCase();
+        const nameA = (a.path || a.name).toLowerCase();
+        const nameB = (b.path || b.name).toLowerCase();
         return sortOrder === "asc" 
             ? nameA.localeCompare(nameB, undefined, { numeric: true })
             : nameB.localeCompare(nameA, undefined, { numeric: true });
@@ -92,8 +92,8 @@ export function sortSelectionOrder(selectionOrder, files, sortOrder) {
         const fileA = files.find(f => f.index === a);
         const fileB = files.find(f => f.index === b);
         if (!fileA || !fileB) return 0;
-        const nameA = fileA.name.toLowerCase();
-        const nameB = fileB.name.toLowerCase();
+        const nameA = (fileA.path || fileA.name).toLowerCase();
+        const nameB = (fileB.path || fileB.name).toLowerCase();
         return sortOrder === "asc"
             ? nameA.localeCompare(nameB, undefined, { numeric: true })
             : nameB.localeCompare(nameA, undefined, { numeric: true });
