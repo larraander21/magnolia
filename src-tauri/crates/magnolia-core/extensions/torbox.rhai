@@ -1,7 +1,7 @@
 fn manifest() {
     #{
         name: "TorBox",
-        version: "1.1.0",
+        version: "1.1.1",
         author: "Magnolia",
         type: "debrid",
         debrid_name: "TorBox",
@@ -18,7 +18,7 @@ fn manifest() {
 }
 
 fn list_files(ctx) {
-    let hash = extract_hash(ctx.magnet);
+    let hash = get_hash(ctx.magnet);
     let info = ensure_torrent_info(ctx, hash);
     let files = if info.ready && info.files.len() > 0 {
         info.files
@@ -29,7 +29,13 @@ fn list_files(ctx) {
     let out = [];
     for f in files {
         if f == () || f.id == () { continue; }
-        out.push(#{ id: f.id, name: file_display_name(f), size: f.size });
+        let full_path = file_full_path(f);
+        let short = file_short_name(f);
+        if short == "" { continue; }
+        // Magnolia expects `name` to be the filename only (like built-in librqbit)
+        // and `path` to hold the full folder path; sending the folder path in `name`
+        // makes Magnolia's batch episode parser read the pack folder name instead of the file.
+        out.push(#{ id: f.id, name: short, path: full_path, size: f.size });
     }
     out
 }
@@ -37,24 +43,22 @@ fn list_files(ctx) {
 fn resolve(ctx) {
     let key = require_key(ctx);
     let auth = #{ "Authorization": "Bearer " + key };
-    let hash = extract_hash(ctx.magnet);
+    let hash = get_hash(ctx.magnet);
 
     let info = ensure_torrent_info(ctx, hash);
     let id = info.id;
     let files = info.files;
 
-    // Si el torrent se acaba de crear o reactivar, espera a que tenga archivos y esté listo
     if !info.ready || type_of(files) != "array" || files.len() == 0 {
         files = wait_for_files(ctx, id, hash);
     }
 
-    // Verifica que ctx.file_id exista realmente en este torrent y sea un archivo de video
     let file_id = ctx.file_id;
     let valid = false;
     if file_id != () {
         for f in files {
             if f != () && f.id != () && ("" + f.id) == ("" + file_id) {
-                if is_video_file(file_display_name(f)) {
+                if is_video_file(file_short_name(f)) {
                     valid = true;
                 }
                 break;
@@ -62,7 +66,6 @@ fn resolve(ctx) {
         }
     }
 
-    // Respaldo automático si el file_id quedó viejo, inválido o apuntaba a un archivo no-video
     if !valid {
         let matched = find_episode_file_id(files, ctx.season, ctx.episode);
         if matched != () {
@@ -84,7 +87,6 @@ fn resolve(ctx) {
         auth
     ));
 
-    // Si requestdl rechaza el file_id guardado, reintenta una vez buscando el episodio por nombre
     if dl.success != true && ctx.season != () && ctx.episode != () {
         let fallback_id = find_episode_file_id(files, ctx.season, ctx.episode);
         if fallback_id != () && ("" + fallback_id) != ("" + file_id) {
@@ -112,22 +114,35 @@ fn require_key(ctx) {
     key
 }
 
-fn extract_hash(magnet) {
+fn get_hash(magnet) {
     if magnet == () { return ""; }
-    let lower = magnet.to_lower();
-    let parts = lower.split("urn:btih:");
-    if parts.len() < 2 { return ""; }
-    let hash = parts[1].split("&")[0].trim();
-    if hash.len() == 40 { hash } else { "" }
+    let h = info_hash(magnet);
+    if h == () { "" } else { h.to_lower() }
 }
 
-fn file_display_name(f) {
+fn base_name(path) {
+    if path == () || path == "" { return ""; }
+    let parts = path.split("/");
+    let last = parts[parts.len() - 1];
+    let parts2 = last.split("\\");
+    parts2[parts2.len() - 1]
+}
+
+fn file_full_path(f) {
     if f.name != () && f.name != "" {
         f.name
     } else if f.short_name != () {
         f.short_name
     } else {
         ""
+    }
+}
+
+fn file_short_name(f) {
+    if f.short_name != () && f.short_name != "" {
+        base_name(f.short_name)
+    } else {
+        base_name(file_full_path(f))
     }
 }
 
@@ -172,7 +187,7 @@ fn find_episode_file_id(files, season, episode) {
     let best_size = -1;
     for f in files {
         if f == () || f.id == () { continue; }
-        let name = file_display_name(f);
+        let name = file_short_name(f);
         if !is_video_file(name) { continue; }
         let n = name.to_lower();
         if has_tag(n, p1) || has_tag(n, p2) || has_tag(n, p3) {
@@ -191,7 +206,7 @@ fn find_largest_video_id(files) {
     let best_size = -1;
     for f in files {
         if f == () || f.id == () { continue; }
-        if !is_video_file(file_display_name(f)) { continue; }
+        if !is_video_file(file_short_name(f)) { continue; }
         let sz = if f.size != () { f.size } else { 0 };
         if sz > best_size {
             best_size = sz;
