@@ -28,6 +28,8 @@ pub struct PlaybackRequest {
     pub episode: Option<u32>,
     pub magnet_link: String,
     pub file_index: usize,
+    #[serde(default)]
+    pub file_name: Option<String>,
     /// a handle from an earlier `torrent_files` call, reused instead of adding the torrent again
     #[serde(default)]
     pub handle_id: Option<usize>,
@@ -38,6 +40,7 @@ pub struct PlaybackRequest {
 pub struct PlaybackPlan {
     pub handle_id: Option<usize>,
     pub file_index: usize,
+    pub file_name: Option<String>,
     pub magnet_link: String,
     pub season: Option<u32>,
     pub episode: Option<u32>,
@@ -88,7 +91,7 @@ impl Core {
             let listed = self.extensions.list_debrid_files(&debrid.id, ctx).await?;
             let files = listed
                 .into_iter()
-                .filter(|f| files::is_video_file(&f.name))
+                .filter(|f| files::is_video_file(&f.path) || files::is_video_file(&f.name))
                 .map(|f| {
                     let path = if f.path.is_empty() { f.name.clone() } else { f.path };
                     let name = files::base_name(&f.name).to_string();
@@ -136,8 +139,17 @@ impl Core {
         episode: u32,
         magnet_link: &str,
         files: &[MediaFile],
+        episode_title: Option<&str>,
+        torrent_name: Option<&str>,
     ) -> Option<MediaFile> {
-        let videos: Vec<MediaFile> = files.iter().filter(|f| files::is_video_file(&f.name)).cloned().collect();
+        let videos: Vec<MediaFile> = files
+            .iter()
+            .filter(|f| files::is_video_file(f.full_path()))
+            .cloned()
+            .collect();
+        if videos.is_empty() {
+            return None;
+        }
 
         // anime files follow anilist's numbering, and one file can hold several tmdb episodes
         let numbering = self.anime_db.numbering(show_id).filter(|_| media_type == "tv");
@@ -150,39 +162,70 @@ impl Core {
             }
         }
 
-        let matched = videos.get(files::find_episode_file(&videos, season, episode)?)?.clone();
+        let is_movie = media_type == "movie";
+        let picked_pos = files::pick_media_file(
+            &videos,
+            &files::PickOptions {
+                media_type: Some(media_type),
+                season: (!is_movie && season > 0).then_some(season),
+                episode: (!is_movie && episode > 0).then_some(episode),
+                episode_title,
+                torrent_name,
+                file_id: None,
+                file_name: None,
+                allow_largest_fallback: false,
+            },
+        )?;
+        let matched = videos[picked_pos].clone();
+        let (slot_season, slot_episode) = tracking_slot(media_type, Some(season), Some(episode));
 
         self.selections
-            .save_selection(show_id, season, episode, magnet_link.to_string(), matched.index)
+            .save_selection_with_name(
+                show_id,
+                slot_season,
+                slot_episode,
+                magnet_link.to_string(),
+                matched.index,
+                Some(matched.full_path().to_string()),
+            )
             .await;
 
-        if media_type != "movie" && videos.len() > 1 {
-            let mut by_ep: std::collections::HashMap<(u32, u32), (u64, usize)> =
+        if !is_movie && videos.len() > 1 {
+            let has_large_videos = videos.iter().any(|f| {
+                !files::is_junk_path(f.full_path()) && f.size >= files::MIN_REAL_VIDEO_BYTES
+            });
+            let mut by_ep: std::collections::HashMap<(u32, u32), (u64, usize, String)> =
                 std::collections::HashMap::new();
             for f in videos.iter().filter(|f| f.index != matched.index) {
-                let Some((s, e)) = files::parse_episode_number(&f.name, season) else {
-                    continue;
-                };
-                // Never let another file in the pack overwrite the matched episode
-                if s == season && e == episode {
+                let full = f.full_path();
+                if files::is_junk_path(full) {
                     continue;
                 }
-                by_ep
-                    .entry((s, e))
-                    .and_modify(|best| {
-                        if f.size > best.0 {
-                            *best = (f.size, f.index);
-                        }
-                    })
-                    .or_insert((f.size, f.index));
+                if has_large_videos && f.size > 0 && f.size < files::MIN_REAL_VIDEO_BYTES {
+                    continue;
+                }
+                for (s, e) in files::parse_episode_entries(full, season) {
+                    // Never let another file in the pack overwrite the matched episode
+                    if s == season && e == episode {
+                        continue;
+                    }
+                    by_ep
+                        .entry((s, e))
+                        .and_modify(|best| {
+                            if f.size > best.0 {
+                                *best = (f.size, f.index, full.to_string());
+                            }
+                        })
+                        .or_insert_with(|| (f.size, f.index, full.to_string()));
+                }
             }
-            let batch: Vec<(u32, u32, String, usize)> = by_ep
+            let batch: Vec<(u32, u32, String, usize, Option<String>)> = by_ep
                 .into_iter()
-                .map(|((s, e), (_, idx))| (s, e, magnet_link.to_string(), idx))
+                .map(|((s, e), (_, idx, name))| (s, e, magnet_link.to_string(), idx, Some(name)))
                 .collect();
             if !batch.is_empty() {
                 log::info!("auto-assigned {} more episodes from {}", batch.len(), magnet_link);
-                self.selections.save_multiple_selections(show_id, batch).await;
+                self.selections.save_multiple_selections_with_names(show_id, batch).await;
             }
         }
 
@@ -202,33 +245,62 @@ impl Core {
     ) -> Option<MediaFile> {
         let wanted = numbering.get(season, episode)?;
         let layout = self.anime_layout(show_id, numbering).await.unwrap_or_default();
-        let releases: Vec<_> = videos
+        let clean_videos: Vec<&MediaFile> = videos
             .iter()
-            .map(|f| parse_release(files::base_name(&f.name)))
+            .filter(|f| !files::is_junk_path(f.full_path()))
+            .collect();
+        let pool: Vec<MediaFile> = if clean_videos.is_empty() {
+            videos.to_vec()
+        } else {
+            clean_videos.into_iter().cloned().collect()
+        };
+
+        let releases: Vec<_> = pool
+            .iter()
+            .map(|f| parse_release(files::base_name(f.full_path())))
             .collect();
         let holds = |i: usize, m: &crate::anime_db::MappedEpisode| {
-            let file_name = files::base_name(&videos[i].name);
+            let file_name = files::base_name(pool[i].full_path());
             ranking::anime_match(&releases[i], file_name, &m.anime, (m.season, m.episode), &layout)
                 == ranking::MatchKind::Exact
         };
-        let matched = match videos {
+        let matched = match pool.as_slice() {
             [only] => only.clone(),
-            _ => videos[(0..videos.len()).find(|i| holds(*i, wanted))?].clone(),
+            _ => (0..pool.len())
+                .filter(|&i| holds(i, wanted))
+                .max_by_key(|&i| pool[i].size)
+                .map(|i| pool[i].clone())?,
         };
 
-        let mut batch: Vec<(u32, u32, String, usize)> = numbering
+        let mut batch: Vec<(u32, u32, String, usize, Option<String>)> = numbering
             .group(season, episode)
             .into_iter()
-            .map(|(s, e)| (s, e, magnet_link.to_string(), matched.index))
+            .map(|(s, e)| {
+                (
+                    s,
+                    e,
+                    magnet_link.to_string(),
+                    matched.index,
+                    Some(matched.full_path().to_string()),
+                )
+            })
             .collect();
-        if videos.len() > 1 {
-            for (i, file) in videos.iter().enumerate().filter(|(_, f)| f.index != matched.index) {
+        if pool.len() > 1 {
+            for (i, file) in pool.iter().enumerate().filter(|(_, f)| f.index != matched.index) {
                 batch.extend(
                     numbering
                         .episodes
                         .iter()
                         .filter(|m| holds(i, m))
-                        .map(|m| (m.season, m.episode, magnet_link.to_string(), file.index)),
+                        .map(|m| {
+                            (
+                                m.season,
+                                m.episode,
+                                magnet_link.to_string(),
+                                file.index,
+                                Some(file.full_path().to_string()),
+                            )
+                        }),
                 );
             }
         }
@@ -237,7 +309,7 @@ impl Core {
             batch.len(),
             magnet_link
         );
-        self.selections.save_multiple_selections(show_id, batch).await;
+        self.selections.save_multiple_selections_with_names(show_id, batch).await;
         Some(matched)
     }
 
@@ -279,6 +351,7 @@ impl Core {
         Ok(PlaybackPlan {
             handle_id,
             file_index: req.file_index,
+            file_name: req.file_name,
             magnet_link: req.magnet_link,
             season,
             episode,
@@ -328,6 +401,7 @@ impl Core {
             episode,
             magnet_link: saved.magnet_link,
             file_index: saved.file_index,
+            file_name: saved.file_name,
             handle_id: None,
         })
         .await
