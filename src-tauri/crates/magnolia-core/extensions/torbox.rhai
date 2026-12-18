@@ -1,7 +1,7 @@
 fn manifest() {
     #{
         name: "TorBox",
-        version: "1.2.0",
+        version: "1.2.1",
         author: "Magnolia",
         type: "debrid",
         debrid_name: "TorBox",
@@ -21,10 +21,14 @@ fn api() { "https://api.torbox.app/v1/api" }
 
 fn require_key(ctx) {
     let key = ctx.fields.api_key;
-    if key == () || key.trim() == "" {
+    if key == () || type_of(key) != "string" {
         throw "TorBox API key is not set — add it in Extensions → TorBox.";
     }
-    key.trim()
+    key.trim();
+    if key == "" {
+        throw "TorBox API key is not set — add it in Extensions → TorBox.";
+    }
+    key
 }
 
 fn get_hash(magnet) {
@@ -60,8 +64,9 @@ fn file_short_name(f) {
 }
 
 fn try_parse_json(body) {
-    if body == () { return (); }
-    let trimmed = body.trim();
+    if body == () || type_of(body) != "string" { return (); }
+    let trimmed = body;
+    trimmed.trim();
     if !trimmed.starts_with("{") && !trimmed.starts_with("[") {
         return ();
     }

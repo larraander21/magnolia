@@ -1969,4 +1969,211 @@ mod tests {
         assert_eq!(manifest.ext_type, "debrid");
         assert!(compiled(src).is_ok());
     }
+
+    #[test]
+    fn torbox_list_files_and_resolve_end_to_end() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let fail_create_with_active_limit = Arc::new(AtomicBool::new(false));
+        let fail_flag = Arc::clone(&fail_create_with_active_limit);
+        let done = Arc::new(AtomicBool::new(false));
+        let done_flag = Arc::clone(&done);
+
+        listener.set_nonblocking(true).unwrap();
+        let handle = std::thread::spawn(move || {
+            let files_json = serde_json::json!([
+                {
+                    "id": 0,
+                    "name": "The.Office.S01/Sample/sample.mkv",
+                    "short_name": "sample.mkv",
+                    "size": 12_000_000_i64
+                },
+                {
+                    "id": 1,
+                    "name": "The.Office.S01/The.Office.S01E01.mkv",
+                    "short_name": "The.Office.S01E01.mkv",
+                    "size": 850_000_000_i64
+                },
+                {
+                    "id": 2,
+                    "name": "The.Office.S01/The.Office.S01E02.mkv",
+                    "short_name": "The.Office.S01E02.mkv",
+                    "size": 870_000_000_i64
+                }
+            ]);
+            let torrent_obj = serde_json::json!({
+                "id": 777,
+                "hash": "0123456789abcdef0123456789abcdef01234567",
+                "name": "The.Office.S01.1080p",
+                "active": true,
+                "download_present": true,
+                "download_finished": true,
+                "download_state": "cached",
+                "files": files_json,
+            });
+
+            while !done_flag.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                        let mut buf = [0u8; 8192];
+                        let n = stream.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let first_line = req.lines().next().unwrap_or("");
+                        let lower_req = req.to_ascii_lowercase();
+
+                        let (status, body) = if first_line.starts_with("POST /torrents/createtorrent") {
+                            assert!(
+                                lower_req.contains("authorization: bearer test-secret-key"),
+                                "missing trimmed Bearer auth header in request: {}",
+                                req
+                            );
+                            if fail_flag.load(Ordering::Relaxed) {
+                                (
+                                    "400 Bad Request",
+                                    serde_json::json!({
+                                        "success": false,
+                                        "error": "ACTIVE_LIMIT",
+                                        "detail": "Active slot limit reached."
+                                    })
+                                    .to_string(),
+                                )
+                            } else {
+                                (
+                                    "200 OK",
+                                    serde_json::json!({
+                                        "success": true,
+                                        "data": { "torrent_id": 777 }
+                                    })
+                                    .to_string(),
+                                )
+                            }
+                        } else if first_line.starts_with("GET /torrents/mylist?id=777") {
+                            (
+                                "200 OK",
+                                serde_json::json!({
+                                    "success": true,
+                                    "data": torrent_obj
+                                })
+                                .to_string(),
+                            )
+                        } else if first_line.starts_with("GET /torrents/mylist?bypass_cache=true") {
+                            (
+                                "200 OK",
+                                serde_json::json!({
+                                    "success": true,
+                                    "data": [torrent_obj]
+                                })
+                                .to_string(),
+                            )
+                        } else if first_line.starts_with("GET /torrents/requestdl?") {
+                            assert!(
+                                first_line.contains("token=test-secret-key")
+                                    && first_line.contains("torrent_id=777")
+                                    && first_line.contains("file_id=2"),
+                                "unexpected requestdl query: {}",
+                                first_line
+                            );
+                            (
+                                "200 OK",
+                                serde_json::json!({
+                                    "success": true,
+                                    "data": "https://cdn.torbox.app/stream/s01e02.mkv"
+                                })
+                                .to_string(),
+                            )
+                        } else {
+                            (
+                                "404 Not Found",
+                                serde_json::json!({ "success": false, "detail": "Not found" })
+                                    .to_string(),
+                            )
+                        };
+
+                        let resp = format!(
+                            "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            status,
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                        let _ = stream.flush();
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let script = include_str!("../../extensions/torbox.rhai")
+            .replace("https://api.torbox.app/v1/api", &format!("http://{}", addr));
+        let manifest = parse_manifest(&script).unwrap();
+        let mut fields = HashMap::new();
+        fields.insert("api_key".to_string(), "  test-secret-key  ".to_string());
+        let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=The.Office.S01".to_string();
+
+        let listed = run_debrid_list_files(
+            &script,
+            &manifest,
+            &fields,
+            &DebridListContext {
+                magnet: magnet.clone(),
+                season: Some(1),
+                episode: Some(1),
+                media_type: Some("tv".to_string()),
+            },
+        )
+        .unwrap();
+        assert_eq!(listed.len(), 3);
+        assert_eq!(listed[1].index, 1);
+        assert_eq!(listed[1].name, "The.Office.S01E01.mkv");
+        assert_eq!(listed[1].path, "The.Office.S01/The.Office.S01E01.mkv");
+
+        // Wrong/stale file_id=0 (pointing to sample.mkv) self-heals to file_id=2 for S01E02
+        let url = run_debrid_resolve(
+            &script,
+            &manifest,
+            &fields,
+            &DebridResolveContext {
+                magnet: magnet.clone(),
+                file_id: Some(0),
+                file_name: None,
+                season: Some(1),
+                episode: Some(2),
+                episode_title: None,
+                media_type: Some("tv".to_string()),
+            },
+        )
+        .unwrap();
+        assert_eq!(url, "https://cdn.torbox.app/stream/s01e02.mkv");
+
+        // Active slot limit fallback via mylist works seamlessly too
+        fail_create_with_active_limit.store(true, Ordering::Relaxed);
+        let url_fallback = run_debrid_resolve(
+            &script,
+            &manifest,
+            &fields,
+            &DebridResolveContext {
+                magnet,
+                file_id: Some(0),
+                file_name: None,
+                season: Some(1),
+                episode: Some(2),
+                episode_title: None,
+                media_type: Some("tv".to_string()),
+            },
+        )
+        .unwrap();
+        assert_eq!(url_fallback, "https://cdn.torbox.app/stream/s01e02.mkv");
+
+        done.store(true, Ordering::Relaxed);
+        let _ = handle.join();
+    }
 }
